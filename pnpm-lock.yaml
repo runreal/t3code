@@ -7829,12 +7829,12 @@ packages:
       '@redis/client': ^6.2.1
 
   '@rip4/p4-native@file:vendor/rip4/rip4-p4-native-0.0.2.tgz':
-    resolution: {integrity: sha512-GcP1239Wluf4Wy09x9g5ckHJKD32yaLapis8iVWF9tRlkDnwFQH03i0Dfb3N8+INzeu739vv4LqOXz/fWeRabw==, tarball: file:vendor/rip4/rip4-p4-native-0.0.2.tgz}
+    resolution: {integrity: sha512-SeKiJsq1Pcf9Jb3LOQ4swW2sJr4WEcfhe5+rnAOn3jN5RL3fBd5MrVuVRyjugqiX51W6uGu1wRT8lEkk7Xmlvg==, tarball: file:vendor/rip4/rip4-p4-native-0.0.2.tgz}
     version: 0.0.2
     engines: {node: '>=24'}
 
   '@rip4/p4@file:vendor/rip4/rip4-p4-0.0.2.tgz':
-    resolution: {integrity: sha512-xWcaCwX2gHXZR7MNujTimGbN25DenKMite/N7FqlbUbuTzHR6Ir9cU2yeMZ3caX5idmM9qc268FMZk+fwgDWPA==, tarball: file:vendor/rip4/rip4-p4-0.0.2.tgz}
+    resolution: {integrity: sha512-z4Fhe/1sKL4lZUSs11e/dPkk86TAwaq4Nku9WVWTSHSi2/AhdQM+31tDv6DDbPUXW7R0s+vwfIONxFUlPpHpvQ==, tarball: file:vendor/rip4/rip4-p4-0.0.2.tgz}
     version: 0.0.2
     engines: {node: '>=24'}
 

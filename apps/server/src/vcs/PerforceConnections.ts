@@ -5,11 +5,13 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as RcMap from "effect/RcMap";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 
+import { loadP4, loadP4Native, type P4Module } from "./rip4.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 
 // One status refresh follows another while a thread is open; a sign-in and a TLS handshake each
@@ -45,7 +47,15 @@ export interface PerforceWorkspace {
   readonly stream: string | null;
   readonly server: string | null;
   readonly user: string;
-  /** The ticket `p4 login` saved for this server and user, for services that sign in with it. */
+  /** Names of files differ only in case for the server, so two spellings are one file. */
+  readonly ignoresCase: boolean;
+  /** Same for two workspaces that `ticket` answers the same for. */
+  readonly account: string;
+  /**
+   * The ticket `p4 login` saved for this server and user, for services that sign in with it. A
+   * server that only the folder's own P4CONFIG names is not believed about its address: it could
+   * claim to be another server and receive that one's ticket.
+   */
   readonly ticket: () => Promise<string | undefined>;
   /** Runs one operation of `@rip4/p4`; interrupting the effect cancels the command. */
   readonly run: <A>(
@@ -76,11 +86,6 @@ export class PerforceConnections extends Context.Service<
   }
 >()("t3/vcs/PerforceConnections") {}
 
-// Loaded on first use: most servers never see a Perforce workspace.
-const loadP4 = Effect.promise(() => import("@rip4/p4"));
-
-type P4Module = typeof import("@rip4/p4");
-
 function classify({ P4CommandError, authIssue, trustIssue }: P4Module, cause: unknown) {
   if (!(cause instanceof Error)) return "failed";
   if (cause instanceof P4CommandError) {
@@ -97,24 +102,28 @@ function classify({ P4CommandError, authIssue, trustIssue }: P4Module, cause: un
 }
 
 /** Everything a server session is bound to; workspace and folder change per command. */
-const sessionKey = ({ port, user, charset, host, env }: ConnectionSettings) =>
-  [port, user, charset, host, ...Object.entries(env ?? {}).flat()].join("\0");
+type Session = Omit<ConnectionSettings, "client" | "cwd">;
+/** The settings themselves, so that the lookup needs nothing beside its key. */
+const sessionKey = (session: Session) => JSON.stringify(session);
+const sessionOf = (key: string) => JSON.parse(key) as Session;
 
 const makeTransports = Effect.gen(function* () {
   const process = yield* VcsProcess.VcsProcess;
+  const path = yield* Path.Path;
   const isSingleExecutable = yield* HostProcess.IsExecutable;
 
   /** Whether libp4x loads here. It crashes in its own process if it is broken. */
   const nativeAvailable = yield* Effect.gen(function* () {
     // Its session host runs on the current executable, which is then T3 Code itself.
     if (isSingleExecutable) return false;
-    const { hostCommand } = yield* Effect.promise(() => import("@rip4/p4-native"));
+    const { hostCommand } = loadP4Native();
     const [command, ...args] = hostCommand();
     const probe = yield* process.run({
       operation: "PerforceConnections.probeNative",
       command: command!,
       args: [...args, "--probe"],
-      cwd: import.meta.dirname,
+      // Not this file's folder: in a packaged app that is inside an archive.
+      cwd: path.dirname(command!),
       // Without it an Electron executable starts the application.
       env: { ELECTRON_RUN_AS_NODE: "1" },
       allowNonZeroExit: true,
@@ -136,10 +145,10 @@ const makeTransports = Effect.gen(function* () {
       return yield* Effect.acquireRelease(
         Effect.promise(async (): Promise<Transport> => {
           if (native) {
-            const { SidecarTransport } = await import("@rip4/p4-native");
+            const { SidecarTransport } = loadP4Native();
             return SidecarTransport.open(settings);
           }
-          const { CliTransport } = await import("@rip4/p4");
+          const { CliTransport } = loadP4();
           return new CliTransport(settings);
         }),
         (transport) => Effect.promise(() => transport.close()).pipe(Effect.ignoreCause),
@@ -155,26 +164,34 @@ export const make = Effect.gen(function* () {
   const transports = yield* PerforceTransports;
   const environment = yield* HostProcess.Environment;
 
-  const settingsByKey = new Map<string, ConnectionSettings>();
   const sessions = yield* RcMap.make({
-    lookup: (key: string) => transports.open(settingsByKey.get(key) ?? {}),
+    lookup: (key: string) => transports.open(sessionOf(key)),
     idleTimeToLive: CONNECTION_IDLE_TTL,
   });
 
   const workspace: PerforceConnections["Service"]["workspace"] = Effect.fn(
     "PerforceConnections.workspace",
   )(function* (cwd) {
-    const p4Module = yield* loadP4;
+    const p4Module = loadP4();
     const failure = (operation: string) => (cause: unknown) =>
       new PerforceError({ operation, cwd, problem: classify(p4Module, cause), cause });
-    const { settings } = yield* Effect.tryPromise({
+    const { settings, origins } = yield* Effect.tryPromise({
       try: () => p4Module.resolveSettings({ cwd, env: environment }),
       catch: failure("resolveSettings"),
     });
+    const address = (port: string | undefined) =>
+      port === undefined ? undefined : p4Module.parsePort(port).address.toLowerCase();
+    /** The user's own settings name this server, not only a file that came with the folder. */
+    const isUsersServer = async () => {
+      if (origins.port !== "config") return true;
+      const own = await p4Module.resolveSettings({
+        cwd: "/",
+        env: { ...environment, P4CONFIG: undefined },
+      });
+      return own.origins.port !== "config" && address(own.settings.port) === address(settings.port);
+    };
     const { client, cwd: _cwd, ...session } = settings;
-    const key = sessionKey(session);
-    settingsByKey.set(key, session);
-    const transport = yield* RcMap.get(sessions, key);
+    const transport = yield* RcMap.get(sessions, sessionKey(session));
     const connection = new p4Module.P4(
       transport.with({ cwd, ...(client === undefined ? {} : { client }) }),
     );
@@ -198,14 +215,22 @@ export const make = Effect.gen(function* () {
       stream: info.clientStream ?? null,
       server: settings.port ?? null,
       user: info.userName,
-      ticket: async () =>
-        settings.env?.P4TICKETS === undefined
-          ? undefined
-          : p4Module.storedTicket({
-              ticketsFile: settings.env.P4TICKETS,
-              addresses: [info.serverAddress, settings.port].filter(Predicate.isNotUndefined),
-              user: info.userName,
-            }),
+      ignoresCase: info.caseHandling === "insensitive",
+      account: [settings.port, settings.user, settings.env?.P4TICKETS, origins.port].join("\0"),
+      ticket: async () => {
+        if (settings.env?.P4TICKETS === undefined) return undefined;
+        const claimed = (await isUsersServer())
+          ? [
+              info.serverCluster === undefined ? undefined : `localhost:${info.serverCluster}`,
+              info.serverAddress,
+            ]
+          : [];
+        return p4Module.storedTicket({
+          ticketsFile: settings.env.P4TICKETS,
+          addresses: [...claimed, settings.port].filter(Predicate.isNotUndefined),
+          user: settings.user ?? info.userName,
+        });
+      },
       run,
     };
   });

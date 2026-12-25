@@ -83,6 +83,8 @@ const workspace: OpenWorkspace = {
   stream: null,
   server: null,
   user: "ana",
+  ignoresCase: false,
+  account: "",
   ticket: async () => undefined,
   run: (_operation, evaluate) => Effect.promise(() => evaluate(new P4(transport))),
 };

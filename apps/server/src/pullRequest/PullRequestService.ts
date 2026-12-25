@@ -1226,8 +1226,11 @@ const make = Effect.gen(function* () {
     project: Omit<SupportedProject, "credentialScope">,
   ): Effect.Effect<SupportedProject> =>
     (
-      project.api.credentialScope?.({ host: project.host, repository: project.repository }) ??
-      Effect.succeed("")
+      project.api.credentialScope?.({
+        host: project.host,
+        repository: project.repository,
+        cwd: project.project.workspaceRoot,
+      }) ?? Effect.succeed("")
     ).pipe(Effect.map((credentialScope) => ({ ...project, credentialScope })));
 
   const readWorkspaceProjects = Effect.fn("PullRequestService.readWorkspaceProjects")(function* (
@@ -1843,14 +1846,17 @@ const make = Effect.gen(function* () {
     const involvement = input.involvement ?? "all";
     const epochAtStart = epochCounter;
     const continuation = yield* decodeCursors(input.cursors);
-    const { supported, unimplemented, viewerRoots, refinedProjectIdsByHost } =
-      yield* listWorkspaceProjects(input);
-    const projects =
-      input.includeReviewServers === true
-        ? supported
-        : supported.filter(
-            ({ kind }) => sourceControlDefinitions.get(kind).hostsRepositories !== false,
-          );
+    const {
+      supported,
+      unimplemented: allUnimplemented,
+      viewerRoots,
+      refinedProjectIdsByHost,
+    } = yield* listWorkspaceProjects(input);
+    const isListed = (kind: SourceControlProviderKind) =>
+      input.includeReviewServers === true ||
+      sourceControlDefinitions.get(kind).hostsRepositories !== false;
+    const unimplemented = new Map([...allUnimplemented].filter(([, { kind }]) => isListed(kind)));
+    const projects = supported.filter(({ kind }) => isListed(kind));
     const projectCounts = new Map<string, number>();
     for (const { host } of projects) {
       projectCounts.set(host, (projectCounts.get(host) ?? 0) + 1);

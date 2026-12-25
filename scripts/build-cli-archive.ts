@@ -37,7 +37,7 @@ import { assertLinuxArm64PageCompatibility } from "./lib/linux-arm64-sea.ts";
 import { selectCliRuntimeExternalDependencies } from "./lib/cli-external-packages.ts";
 import { signWithJsign } from "./lib/windows-jsign.ts";
 import { windowsSystemTar } from "./lib/windows-tar.ts";
-import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
+import { resolveCatalogDependencies, VENDOR_FOLDER } from "./lib/resolve-catalog.ts";
 
 const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
 const BuildArch = Schema.Literals(["arm64", "x64"]);
@@ -200,6 +200,11 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
     yield* fs.copy(path.join(input.repoRoot, "patches"), path.join(input.stageDir, "patches"));
   }
 
+  yield* fs.copy(
+    path.join(input.repoRoot, VENDOR_FOLDER),
+    path.join(input.stageDir, VENDOR_FOLDER),
+  );
+
   const install = yield* resolveSpawnCommand("vp", [...STAGE_INSTALL_ARGS]);
   yield* runCommand(
     ChildProcess.make(install.command, install.args, {
@@ -228,6 +233,7 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
     "pnpm-workspace.yaml",
     "pnpm-lock.yaml",
     "patches",
+    VENDOR_FOLDER,
     "node_modules/.pnpm",
     "node_modules/.modules.yaml",
     "node_modules/.pnpm-workspace-state-v1.json",

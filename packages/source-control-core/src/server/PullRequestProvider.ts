@@ -443,6 +443,8 @@ export interface PullRequestProviderApi {
   readonly credentialScope?: (input: {
     readonly host: string;
     readonly repository: string;
+    /** The checkout that asks, for a host whose account depends on the folder. */
+    readonly cwd?: string;
   }) => Effect.Effect<string>;
 
   /** `repository` picks the account for a host with a `credentialScope`. */

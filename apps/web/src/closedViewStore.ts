@@ -63,9 +63,17 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
     case "diff":
     case "files":
     case "pull-requests":
-    case "perforce":
     case "subagents":
       return surface.id === surface.kind;
+    case "perforce":
+      return (
+        surface.id === surface.kind &&
+        (surface.view === undefined ||
+          surface.view === "changelists" ||
+          surface.view === "reviews") &&
+        (surface.review === undefined ||
+          (Number.isSafeInteger(surface.review) && surface.review > 0))
+      );
     case "preview":
       return surface.resourceId === null || typeof surface.resourceId === "string";
     case "file":

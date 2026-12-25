@@ -9,6 +9,7 @@ import { VcsRepositoryDetectionError, VcsUnsupportedOperationError } from "@t3to
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
@@ -17,6 +18,7 @@ import * as PerforceChangelists from "./PerforceChangelists.ts";
 import * as PerforceCheckpoints from "./PerforceCheckpoints.ts";
 import type * as PerforceConnections from "./PerforceConnections.ts";
 import * as WorkspaceFiles from "./perforceWorkspaceFiles.ts";
+import { loadP4 } from "./rip4.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 
 // A reconcile can open a whole game's content; the list still shows files past these limits.
@@ -37,12 +39,23 @@ interface Snapshot {
 
 export const makeVcsDriver = Effect.fn("PerforceVcsDriver.make")(function* () {
   const path = yield* Path.Path;
+  const fileSystem = yield* FileSystem.FileSystem;
   const store = yield* ContentDiffStore.make({ label: "perforce" });
   const openWorkspace = yield* WorkspaceFiles.makeOpenWorkspace;
   const reader = yield* WorkspaceFiles.makeReader(store);
   const checkpoints = yield* PerforceCheckpoints.make();
   const locks = yield* KeyedLock.make<string>();
   const snapshots = new Map<string, Snapshot>();
+  /** A folder can be asked for by a link to it. */
+  const keyOf = (cwd: string) =>
+    fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => path.resolve(cwd)));
+  const collector = yield* ContentDiffStore.makeCollector(
+    store,
+    Effect.sync(() => {
+      snapshots.clear();
+      reader.forget();
+    }),
+  );
 
   const compare = Effect.fn("PerforceVcsDriver.compare")(function* (
     workspace: PerforceConnections.PerforceWorkspace,
@@ -76,12 +89,15 @@ export const makeVcsDriver = Effect.fn("PerforceVcsDriver.make")(function* () {
       root: workspace.root,
       ...(yield* compare(workspace, opened)),
     };
-    snapshots.set(cwd, snapshot);
+    for (const [other, { takenAt }] of snapshots) {
+      if (snapshot.takenAt - takenAt >= SNAPSHOT_REUSE_MS) snapshots.delete(other);
+    }
+    snapshots.set(yield* keyOf(cwd), snapshot);
     return { workspace, snapshot };
   });
 
   const snapshotForFile = Effect.fn("PerforceVcsDriver.snapshotForFile")(function* (cwd: string) {
-    const recent = snapshots.get(cwd);
+    const recent = snapshots.get(yield* keyOf(cwd));
     const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
     if (recent !== undefined && now - recent.takenAt < SNAPSHOT_REUSE_MS) return recent;
     return (yield* takeSnapshot(cwd)).snapshot;
@@ -107,7 +123,7 @@ export const makeVcsDriver = Effect.fn("PerforceVcsDriver.make")(function* () {
     "PerforceVcsDriver.localStatus",
   )(
     function* (cwd) {
-      const { workspace, snapshot } = yield* locks.withLock(cwd, takeSnapshot(cwd));
+      const { workspace, snapshot } = yield* locks.withLock(yield* keyOf(cwd), takeSnapshot(cwd));
       const files = yield* listChanged(snapshot, false);
       const sum = (key: "additions" | "deletions") =>
         files.reduce((total, file) => total + file[key], 0);
@@ -146,6 +162,7 @@ export const makeVcsDriver = Effect.fn("PerforceVcsDriver.make")(function* () {
         ),
     }),
     Effect.scoped,
+    collector.use,
     Effect.catchTags({ PlatformError: Effect.die }),
   );
 
@@ -170,7 +187,7 @@ export const makeVcsDriver = Effect.fn("PerforceVcsDriver.make")(function* () {
 
       const ignoreWhitespace = input.ignoreWhitespace ?? false;
       const snapshot = yield* locks.withLock(
-        input.cwd,
+        yield* keyOf(input.cwd),
         requested === undefined
           ? Effect.map(takeSnapshot(input.cwd), (taken) => taken.snapshot)
           : snapshotForFile(input.cwd),
@@ -228,6 +245,7 @@ export const makeVcsDriver = Effect.fn("PerforceVcsDriver.make")(function* () {
     (effect, input) =>
       effect.pipe(
         Effect.scoped,
+        collector.use,
         Effect.catchTags({
           PerforceError: (error) =>
             Effect.fail(reviewError("PerforceVcsDriver.getReviewDiffPreview", input.cwd)(error)),
@@ -239,7 +257,7 @@ export const makeVcsDriver = Effect.fn("PerforceVcsDriver.make")(function* () {
   const getReviewDiffFileContents: VcsDriver.VcsWorkspaceOps["getReviewDiffFileContents"] =
     Effect.fn("PerforceVcsDriver.getReviewDiffFileContents")(
       function* (input) {
-        const snapshot = yield* locks.withLock(input.cwd, snapshotForFile(input.cwd));
+        const snapshot = yield* locks.withLock(yield* keyOf(input.cwd), snapshotForFile(input.cwd));
         const read = (tree: string, name: string) =>
           store
             .read(tree, name, WorkspaceFiles.MAX_READ_FILE_BYTES)
@@ -260,6 +278,7 @@ export const makeVcsDriver = Effect.fn("PerforceVcsDriver.make")(function* () {
       (effect, input) =>
         effect.pipe(
           Effect.scoped,
+          collector.use,
           Effect.catchTags({
             PerforceError: (error) =>
               Effect.fail(
@@ -287,7 +306,15 @@ export const makeVcsDriver = Effect.fn("PerforceVcsDriver.make")(function* () {
   return VcsDriver.VcsDriver.of({
     execute: unsupported("execute"),
     checkpoints,
-    workspace: { localStatus, getReviewDiffPreview, getReviewDiffFileContents, changelists },
+    workspace: {
+      localStatus,
+      getReviewDiffPreview,
+      getReviewDiffFileContents,
+      changelists: {
+        ...changelists,
+        list: (input) => collector.use(changelists.list(input)),
+      },
+    },
     // `.t3code/vcs.json` names Perforce, so no server has to confirm it. The status then reports a
     // missing sign-in or workspace; "no repository" would hide the reason.
     detectRepository: Effect.fn("PerforceVcsDriver.detectRepository")((cwd) =>
@@ -305,7 +332,7 @@ export const makeVcsDriver = Effect.fn("PerforceVcsDriver.make")(function* () {
     ),
     filterIgnoredPaths: Effect.fn("PerforceVcsDriver.filterIgnoredPaths")(
       function* (cwd, relativePaths) {
-        const p4 = yield* Effect.promise(() => import("@rip4/p4"));
+        const p4 = loadP4();
         const rules = new Map<string, Awaited<ReturnType<typeof p4.loadP4IgnoreRules>>>();
         const kept: string[] = [];
         for (const name of relativePaths) {

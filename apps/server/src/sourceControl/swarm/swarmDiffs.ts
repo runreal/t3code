@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as ContentDiffStore from "../../vcs/contentDiffStore.ts";
 import type { PerforceWorkspace } from "../../vcs/PerforceConnections.ts";
 import * as WorkspaceFiles from "../../vcs/perforceWorkspaceFiles.ts";
+import { loadP4 } from "../../vcs/rip4.ts";
 import { SwarmError, type SwarmConnection } from "./SwarmConnections.ts";
 
 const MAX_COMPARED_FILES = 1_000;
@@ -14,6 +15,8 @@ export interface VersionFile {
   /** Relative to the workspace root, or the depot path when the workspace does not map it. */
   readonly path: string;
   readonly isBinary: boolean;
+  /** Binary or too large, so that its lines are not known. */
+  readonly isUnread: boolean;
 }
 
 export interface VersionDiff {
@@ -52,7 +55,7 @@ export const workspacePaths = Effect.fn("swarmDiffs.workspacePaths")(function* (
 ) {
   const paths = new Map(depotFiles.map((file) => [file, file.replace(/^\/\//u, "")]));
   if (depotFiles.length === 0) return paths;
-  const { where } = yield* Effect.promise(() => import("@rip4/p4"));
+  const { where } = loadP4();
   for (const batch of batches([...paths.keys()])) {
     const mappings = yield* workspace
       .run("where", (p4) => where(p4, batch))
@@ -141,7 +144,12 @@ export const readVersion = Effect.fn("swarmDiffs.readVersion")(function* (
     })),
   );
   return {
-    files: files.map(({ depotFile, path, isBinary }) => ({ depotFile, path, isBinary })),
+    files: files.map(({ depotFile, path, isBinary, isUnread }) => ({
+      depotFile,
+      path,
+      isBinary,
+      isUnread,
+    })),
     trees,
     isPartial: list.limited || list.skipped > 0 || list.files.length > listed.length,
   } satisfies VersionDiff;

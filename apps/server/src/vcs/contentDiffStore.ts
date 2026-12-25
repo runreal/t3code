@@ -1,7 +1,9 @@
 import type { ReviewDiffChangeType, ReviewDiffFileStat } from "@t3tools/contracts/review";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Semaphore from "effect/Semaphore";
 
 import { PATCH_RENDER_PREFIX_ARGS } from "./GitVcsDriverCore.ts";
 import * as VcsProcess from "./VcsProcess.ts";
@@ -75,6 +77,7 @@ export const make = Effect.fn("contentDiffStore.make")(function* (options: {
   const repository = options.keepIn ?? path.join(root, "objects.git");
   let sequence = 0;
   let isCreated = false;
+  const creating = yield* Semaphore.make(1);
 
   const git = (
     operation: string,
@@ -96,7 +99,7 @@ export const make = Effect.fn("contentDiffStore.make")(function* (options: {
       },
     });
   // Not `Effect.cached`, which would also keep an interruption. Running `git init` again is safe.
-  const created = Effect.suspend(() =>
+  const create = Effect.suspend(() =>
     isCreated
       ? Effect.void
       : fileSystem.makeDirectory(path.dirname(repository), { recursive: true }).pipe(
@@ -109,6 +112,9 @@ export const make = Effect.fn("contentDiffStore.make")(function* (options: {
         ),
   );
 
+  // Two of them at once would meet at the repository's config file.
+  const created = Effect.suspend(() => (isCreated ? Effect.void : creating.withPermits(1)(create)));
+
   /** Stores the files at `paths` byte for byte; the ids are in the same order. */
   const addFiles = Effect.fn("contentDiffStore.addFiles")(function* (paths: ReadonlyArray<string>) {
     if (paths.length === 0) return [];
@@ -120,6 +126,29 @@ export const make = Effect.fn("contentDiffStore.make")(function* (options: {
     );
     return stdout.trim().split("\n");
   });
+
+  /** Like `addFiles`, with null for a file that is gone: people and agents work on these files. */
+  const addFilesIfPresent = Effect.fn("contentDiffStore.addFilesIfPresent")(
+    (paths: ReadonlyArray<string>) =>
+      addFiles(paths).pipe(
+        Effect.map((ids): ReadonlyArray<ContentId | null> => ids),
+        Effect.catchTags({
+          VcsProcessExitError: () => Effect.forEach(paths, addFileIfPresent, { concurrency: 8 }),
+        }),
+      ),
+  );
+  const addFileIfPresent = (file: string) =>
+    addFiles([file]).pipe(
+      Effect.map((ids): ContentId | null => ids[0]!),
+      Effect.catchTags({
+        VcsProcessExitError: (cause) =>
+          fileSystem.exists(file).pipe(
+            Effect.orElseSucceed(() => false),
+            // Only a file that is gone; any other reason stays an error.
+            Effect.flatMap((exists) => (exists ? Effect.fail(cause) : Effect.succeed(null))),
+          ),
+      }),
+    );
 
   const addContents = Effect.fn("contentDiffStore.addContents")(function* (
     contents: ReadonlyArray<Uint8Array>,
@@ -216,6 +245,7 @@ export const make = Effect.fn("contentDiffStore.make")(function* (options: {
 
   return {
     addFiles,
+    addFilesIfPresent,
     addContents,
     /** Names a commit of these contents `ref`, which keeps them until the ref is deleted. */
     addCommit,
@@ -250,7 +280,7 @@ export const make = Effect.fn("contentDiffStore.make")(function* (options: {
           maxOutputBytes: options.maxOutputBytes,
           outputMode: options.format === "numstat" ? "error" : "truncate",
         },
-      ).pipe(Effect.map(({ stdout }) => stdout)),
+      ),
     trees: (changes: ReadonlyArray<ContentChange>) =>
       Effect.all({
         before: writeTree(side(changes, "before")),
@@ -296,3 +326,33 @@ export const make = Effect.fn("contentDiffStore.make")(function* (options: {
 });
 
 export type ContentDiffStore = Effect.Success<ReturnType<typeof make>>;
+
+const COLLECT_INTERVAL_MS = 60 * 60 * 1_000;
+const EVERYBODY = Number.MAX_SAFE_INTEGER;
+
+/**
+ * Keeps a store without refs from growing for as long as the server runs. Everything that holds
+ * ids of the store runs inside `use`; when nothing does, `forget` drops the ids that are cached
+ * and the contents go with them.
+ */
+export const makeCollector = Effect.fn("contentDiffStore.makeCollector")(function* (
+  store: Pick<ContentDiffStore, "collectGarbage">,
+  forget: Effect.Effect<void>,
+) {
+  const users = yield* Semaphore.make(EVERYBODY);
+  let collectedAt = yield* Clock.currentTimeMillis;
+  const collect = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    if (now - collectedAt < COLLECT_INTERVAL_MS) return;
+    yield* users.withPermitsIfAvailable(EVERYBODY)(
+      Effect.suspend(() => {
+        collectedAt = now;
+        return Effect.andThen(forget, store.collectGarbage);
+      }),
+    );
+  }).pipe(Effect.catchCause((cause) => Effect.logWarning("Diff store cleanup failed", { cause })));
+  return {
+    use: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.tap(users.withPermits(1)(effect), () => collect),
+  };
+});

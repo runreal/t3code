@@ -4,17 +4,17 @@ import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import type { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import { SWARM_REPOSITORY } from "@t3tools/source-control-swarm/shared/definition";
-import * as Cache from "effect/Cache";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 
 import * as PerforceConnections from "../../vcs/PerforceConnections.ts";
 import * as WorkspaceFiles from "../../vcs/perforceWorkspaceFiles.ts";
+import { loadP4, loadSwarm, type SwarmModule } from "../../vcs/rip4.ts";
 
 export const SWARM = SourceControlProviderKind.make("swarm");
 
@@ -22,9 +22,15 @@ export const SWARM = SourceControlProviderKind.make("swarm");
 const URL_PROPERTY = "P4.Swarm.URL";
 const ADDRESS_TTL = Duration.minutes(15);
 const NO_ADDRESS_TTL = Duration.minutes(1);
+const MAX_ACCOUNTS = 64;
+function keep<A>(entries: Map<string, A>, key: string, value: A) {
+  entries.delete(key);
+  entries.set(key, value);
+  if (entries.size > MAX_ACCOUNTS) entries.delete(entries.keys().next().value!);
+}
 
 const SIGN_IN =
-  "Swarm needs a Perforce ticket that is valid on every host. Run p4 login -a on the server.";
+  "Swarm needs a Perforce ticket that is valid on every host. Run p4 login -a on the server. If you did, and P4PORT comes from a P4CONFIG file, also name the server with p4 set P4PORT.";
 
 export class SwarmError extends Schema.TaggedError<SwarmError>()("SwarmError", {
   operation: Schema.String,
@@ -61,9 +67,6 @@ export class SwarmConnections extends Context.Service<
   }
 >()("t3/sourceControl/swarm/SwarmConnections") {}
 
-type SwarmModule = typeof import("@rip4/swarm");
-const loadSwarm = Effect.promise(() => import("@rip4/swarm"));
-
 const HTTP_REASONS: Readonly<Record<number, PullRequestProviderError["reason"]>> = {
   401: "unauthenticated",
   403: "forbidden",
@@ -92,7 +95,7 @@ function classify(swarm: SwarmModule, operation: string, cause: unknown): SwarmE
   }
 }
 
-const fromPerforce = (operation: string) => (cause: PerforceConnections.PerforceError) =>
+export const fromPerforce = (operation: string) => (cause: PerforceConnections.PerforceError) =>
   new SwarmError({
     operation,
     reason: cause.problem === "signed-out" ? "unauthenticated" : "failed",
@@ -104,27 +107,35 @@ const fromPerforce = (operation: string) => (cause: PerforceConnections.Perforce
 export const make = Effect.gen(function* () {
   const { perforce: isEnabled } = yield* FeatureFlags.FeatureFlags;
   const openWorkspace = yield* WorkspaceFiles.makeOpenWorkspace;
-  // A client checks its server's version once, so one is kept for each account.
+  // A client checks its server's version once, so one is kept for each account. Oldest first.
   const clients = new Map<string, SwarmClient>();
+  // By account and never by folder: a folder can move to another server, whose ticket must not go
+  // to the address of the first.
+  const addresses = new Map<string, { readonly value: string | null; readonly until: number }>();
 
-  const readAddress = Effect.fn("SwarmConnections.readAddress")(function* (cwd: string) {
-    const workspace = yield* openWorkspace(cwd);
-    const { property } = yield* Effect.promise(() => import("@rip4/p4"));
-    const value = yield* workspace.run("property", (p4) => property(p4, URL_PROPERTY));
-    return value?.trim() || null;
-  }, Effect.scoped);
-  const addresses = yield* Cache.makeWith(readAddress, {
-    capacity: 256,
-    timeToLive: (exit) =>
-      Exit.isFailure(exit) ? Duration.zero : exit.value === null ? NO_ADDRESS_TTL : ADDRESS_TTL,
+  const readAddress = Effect.fn("SwarmConnections.readAddress")(function* (
+    workspace: WorkspaceFiles.OpenWorkspace,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const known = addresses.get(workspace.account);
+    if (known !== undefined && now < known.until) return known.value;
+    const { property } = loadP4();
+    const read = yield* workspace.run("property", (p4) => property(p4, URL_PROPERTY));
+    const value = read?.trim() || null;
+    keep(addresses, workspace.account, {
+      value,
+      until: now + Duration.toMillis(value === null ? NO_ADDRESS_TTL : ADDRESS_TTL),
+    });
+    return value;
   });
 
   /** Refuses cleartext addresses: every request carries the ticket. */
-  const baseUrlOf = Effect.fn("SwarmConnections.baseUrlOf")(function* (cwd: string) {
-    if (!isEnabled) return null;
-    const address = yield* Cache.get(addresses, cwd).pipe(Effect.mapError(fromPerforce("address")));
+  const baseUrlOf = Effect.fn("SwarmConnections.baseUrlOf")(function* (
+    workspace: WorkspaceFiles.OpenWorkspace,
+  ) {
+    const address = yield* readAddress(workspace).pipe(Effect.mapError(fromPerforce("address")));
     if (address === null) return null;
-    const swarm = yield* loadSwarm;
+    const swarm = loadSwarm();
     return yield* Effect.try({
       try: () => swarm.normalizeSwarmUrl(address),
       catch: (cause) => classify(swarm, "address", cause),
@@ -133,17 +144,19 @@ export const make = Effect.gen(function* () {
 
   const open: SwarmConnections["Service"]["open"] = Effect.fn("SwarmConnections.open")(
     function* (cwd) {
-      const baseUrl = yield* baseUrlOf(cwd);
-      if (baseUrl === null) {
+      const workspace = isEnabled
+        ? yield* openWorkspace(cwd).pipe(Effect.mapError(fromPerforce("open")))
+        : null;
+      const baseUrl = workspace === null ? null : yield* baseUrlOf(workspace);
+      if (workspace === null || baseUrl === null) {
         return yield* new SwarmError({
           operation: "open",
           reason: "failed",
           detail: `The Perforce server does not name a Swarm server. An administrator can set the ${URL_PROPERTY} property.`,
         });
       }
-      const workspace = yield* openWorkspace(cwd).pipe(Effect.mapError(fromPerforce("open")));
-      const swarm = yield* loadSwarm;
-      const key = [baseUrl, workspace.server, workspace.user].join("\0");
+      const swarm = loadSwarm();
+      const key = [baseUrl, workspace.account].join("\0");
       const client =
         clients.get(key) ??
         new swarm.SwarmClient({
@@ -152,7 +165,7 @@ export const make = Effect.gen(function* () {
           ticket: async () => (await workspace.ticket()) ?? "",
           timeoutMs: 20_000,
         });
-      clients.set(key, client);
+      keep(clients, key, client);
       return {
         client,
         workspace,
@@ -169,9 +182,10 @@ export const make = Effect.gen(function* () {
 
   const identity: SwarmConnections["Service"]["identity"] = Effect.fn("SwarmConnections.identity")(
     function* (cwd) {
-      const baseUrl = yield* baseUrlOf(cwd);
-      if (baseUrl === null) return null;
+      if (!isEnabled) return null;
       const workspace = yield* openWorkspace(cwd).pipe(Effect.mapError(fromPerforce("identity")));
+      const baseUrl = yield* baseUrlOf(workspace);
+      if (baseUrl === null) return null;
       const { host, origin } = new URL(baseUrl);
       const source = workspace.stream ?? `//${workspace.name}`;
       const [owner, name] = SWARM_REPOSITORY.split("/") as [string, string];

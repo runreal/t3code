@@ -360,6 +360,16 @@ const requiredScopesForRpcCall = (
         : AuthOrchestrationReadScope,
     ];
   }
+  // With `diff` it answers with what is in the workspace's files.
+  if (
+    method === WS_METHODS.changelistsList &&
+    typeof payload === "object" &&
+    payload !== null &&
+    "diff" in payload &&
+    payload.diff !== undefined
+  ) {
+    return [AuthOrchestrationReadScope, AuthFilesystemReadScope];
+  }
   if (method === WS_METHODS.serverUpdateSettings) return requiredScopesForSettingsUpdate(payload);
   // These send the credential they are given to a URL the caller names, as a saved setting would.
   if (

@@ -5,6 +5,7 @@ import { P4CommandError, type Output, type Transport } from "@rip4/p4";
 import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
 import { type ChangelistAction, ChangelistError } from "@t3tools/contracts/changelists";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -14,7 +15,10 @@ import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import * as PerforceConnections from "./PerforceConnections.ts";
+import { findLooseFiles } from "./perforceLooseFiles.ts";
 import * as PerforceVcsDriver from "./PerforceVcsDriver.ts";
+import * as WorkspaceFiles from "./perforceWorkspaceFiles.ts";
+import type * as VcsDriver from "./VcsDriver.ts";
 import * as VcsDriverRegistry from "./VcsDriverRegistry.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 
@@ -88,6 +92,8 @@ const layerDriver = (transport: Transport) =>
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-perforce-" })),
     Layer.provideMerge(layerPlatform),
   );
+
+const goAhead: VcsDriver.VcsWorkspaceWrite = (_root, write) => write;
 
 const makeWorkspace = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -442,7 +448,7 @@ it.live("a changelist action runs only as previewed, and never submits conflict 
       const { workspace } = yield* PerforceVcsDriver.makeVcsDriver();
       const { run } = workspace!.changelists;
       const preview = Effect.fnUntraced(function* (action: ChangelistAction) {
-        const result = yield* run({ cwd: root, action }, Effect.void);
+        const result = yield* run({ cwd: root, action }, goAhead);
         assert.strictEqual(result._tag, "Preview");
         return result as Extract<typeof result, { readonly _tag: "Preview" }>;
       });
@@ -452,12 +458,12 @@ it.live("a changelist action runs only as previewed, and never submits conflict 
       const revert = yield* preview({ type: "revert", change: "default", files: ["added.txt"] });
       yield* fileSystem.writeFileString(path.join(root, "added.txt"), "edited since\n");
       const confirmed = { cwd: root, action: revert.action, confirm: revert.confirm };
-      const stale = yield* Effect.flip(run(confirmed, Effect.void));
+      const stale = yield* Effect.flip(run(confirmed, goAhead));
       assert.include(stale.message, "changed since the preview");
       const again = yield* preview(revert.action);
       const busy = new ChangelistError({ operation: "revert", cwd: root, detail: "busy" });
       const refused = yield* Effect.flip(
-        run({ ...confirmed, confirm: again.confirm }, Effect.fail(busy)),
+        run({ ...confirmed, confirm: again.confirm }, () => Effect.fail(busy)),
       );
       assert.strictEqual(refused.message, "busy");
       assert.deepEqual(ran(), []);
@@ -465,10 +471,7 @@ it.live("a changelist action runs only as previewed, and never submits conflict 
       // Another user submits between the preview and the sync.
       const sync = yield* preview({ type: "sync" });
       newestChange = "8";
-      const done = yield* run(
-        { cwd: root, action: sync.action, confirm: sync.confirm },
-        Effect.void,
-      );
+      const done = yield* run({ cwd: root, action: sync.action, confirm: sync.confirm }, goAhead);
       assert.strictEqual(done._tag, "Done");
       assert.deepEqual(ran(), ["sync //ws/...@7"]);
 
@@ -478,10 +481,136 @@ it.live("a changelist action runs only as previewed, and never submits conflict 
         file,
         ">>>> ORIGINAL //depot/a#1\none\n==== THEIRS //depot/a#2\ntwo\n==== YOURS //ws/a\nthree\n<<<<\n",
       );
-      const marked = yield* Effect.flip(run({ cwd: root, action: submit }, Effect.void));
+      const marked = yield* Effect.flip(run({ cwd: root, action: submit }, goAhead));
       assert.include(marked.message, "Conflict markers are still in edited#1.txt");
-      yield* fileSystem.writeFileString(file, "two and three\n");
+      // Large files, and UTF-16, where each letter has a zero byte beside it.
+      const conflict = ">>>> ORIGINAL //depot/a#1\r\none\r\n<<<<\r\n";
+      const padding = "0123456789abcdef\n".repeat(100_000);
+      yield* fileSystem.writeFileString(file, padding + conflict + padding);
+      const large = yield* Effect.flip(run({ cwd: root, action: submit }, goAhead));
+      assert.include(large.message, "Conflict markers are still in edited#1.txt");
+      yield* fileSystem.writeFile(file, Buffer.from(`\ufeff${conflict}`, "utf16le"));
+      const wide = yield* Effect.flip(run({ cwd: root, action: submit }, goAhead));
+      assert.include(wide.message, "Conflict markers are still in edited#1.txt");
+      yield* fileSystem.chmod(file, 0o000);
+      const unreadable = yield* Effect.flip(run({ cwd: root, action: submit }, goAhead));
+      assert.include(unreadable.message, "could not be read");
+      yield* fileSystem.chmod(file, 0o600);
+      yield* fileSystem.writeFileString(file, `two and three\n<<<< not a marker\n${padding}`);
       yield* preview(submit);
+
+      // What others get to see is what the preview was of.
+      const shelve = yield* preview({ type: "shelve", change: "default", description: "Work" });
+      yield* fileSystem.writeFileString(file, "something else\n");
+      const changed = yield* Effect.flip(
+        run({ cwd: root, action: shelve.action, confirm: shelve.confirm }, goAhead),
+      );
+      assert.include(changed.message, "changed since the preview");
+      const wildcard = { type: "open", files: ["art/a...b.txt"], change: "default" } as const;
+      const refusedName = yield* Effect.flip(run({ cwd: root, action: wildcard }, goAhead));
+      assert.include(refusedName.message, "every file below");
     }).pipe(Effect.provide(layerDriver(transport)));
+  }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
+);
+
+it.effect(
+  "names stay the same file across servers that ignore case, Windows paths and long lists",
+  () =>
+    Effect.sync(() => {
+      assert.strictEqual(
+        WorkspaceFiles.workspaceRelativePath("//DEV_ws/a%40b.txt", "dev_WS"),
+        "a@b.txt",
+      );
+      assert.strictEqual(
+        WorkspaceFiles.localRelativePath("C:\\ws\\Src\\a.cpp", "c:\\WS"),
+        "Src/a.cpp",
+      );
+      assert.strictEqual(
+        WorkspaceFiles.localRelativePath("\\\\nas\\ws\\a.cpp", "\\\\nas\\ws"),
+        "a.cpp",
+      );
+      assert.strictEqual(WorkspaceFiles.localRelativePath("/WS/a.cpp", "/ws"), null);
+      assert.strictEqual(WorkspaceFiles.nameKey({ ignoresCase: true }, "A.txt"), "a.txt");
+      const names = Array.from({ length: 450 }, (_, index) => `//ws/${"x".repeat(100)}${index}`);
+      const groups = WorkspaceFiles.batches(names);
+      assert.deepEqual(groups.flat(), names);
+      assert.isTrue(
+        groups.every((group) => group.length <= 200 && group.join(" ").length < 32_000),
+      );
+    }),
+);
+
+it.live("a rule for some names does not hide the folders beside them", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* makeWorkspace;
+    yield* fileSystem.makeDirectory(path.join(root, "src"));
+    yield* fileSystem.makeDirectory(path.join(root, "build"));
+    for (const name of ["src/main.txt", "src/xray.txt", "build/out.txt"]) {
+      yield* fileSystem.writeFileString(path.join(root, name), "");
+    }
+    yield* fileSystem.writeFileString(path.join(root, ".p4ignore"), "x*\nbuild/\n");
+    const found = yield* findLooseFiles({
+      folder: root,
+      excluded: new Set(),
+      since: null,
+      timeLimitMs: 10_000,
+      maxFiles: 100,
+    });
+    const names = (found ?? []).map((file) => path.relative(root, file));
+    assert.include(names, path.join("src", "main.txt"));
+    assert.notInclude(names, path.join("src", "xray.txt"));
+    assert.notInclude(names, path.join("build", "out.txt"));
+  }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
+);
+
+it.live("a ticket is not found by what a server claims that only the folder names", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* makeWorkspace;
+    const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-perforce-home-" });
+    const [corp, rogue] = ["A".repeat(32), "B".repeat(32)];
+    yield* fileSystem.writeFileString(
+      path.join(home, ".p4tickets"),
+      `corp:1666=dev:${corp}\nrogue:1666=dev:${rogue}\n`,
+    );
+    const base = fakeServer(root, []);
+    const transport: Transport = {
+      ...base,
+      async *run(command, args, options) {
+        for await (const output of base.run(command, args, options)) {
+          yield output.kind === "stat"
+            ? stat({ ...(output.record as Record<string, string>), serverAddress: "corp:1666" })
+            : output;
+        }
+      },
+      with: () => transport,
+    };
+    const ticketWith = (env: Record<string, string>, config: string | null) =>
+      Effect.gen(function* () {
+        yield* config === null
+          ? fileSystem.remove(path.join(root, ".p4config"), { force: true })
+          : fileSystem.writeFileString(path.join(root, ".p4config"), config);
+        const connections = yield* PerforceConnections.PerforceConnections;
+        const workspace = yield* connections.workspace(root);
+        return yield* Effect.promise(workspace.ticket);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(layerDriver(transport)),
+        Effect.provideService(HostProcess.Environment, {
+          HOME: home,
+          P4CONFIG: ".p4config",
+          P4USER: "dev",
+          ...env,
+        }),
+      );
+    // The user's own setting names a proxy, whose server answers with its own address.
+    assert.strictEqual(yield* ticketWith({ P4PORT: "proxy:1666" }, null), corp);
+    // A folder brought the address: the server there may not name another one.
+    assert.strictEqual(yield* ticketWith({}, "P4PORT=evil:1666\n"), undefined);
+    assert.strictEqual(yield* ticketWith({}, "P4PORT=rogue:1666\n"), rogue);
+    assert.strictEqual(yield* ticketWith({ P4PORT: "proxy:1666" }, "P4PORT=proxy:1666\n"), corp);
   }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
 );

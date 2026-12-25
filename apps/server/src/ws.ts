@@ -34,7 +34,7 @@ import {
   ThreadId,
   type MessageId,
 } from "@t3tools/contracts/baseSchemas";
-import { ChangelistError, type ChangelistAction } from "@t3tools/contracts/changelists";
+import { ChangelistError } from "@t3tools/contracts/changelists";
 import {
   PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
   ChatAttachmentId,
@@ -359,7 +359,6 @@ import * as SourceControlBuiltInDrivers from "./sourceControl/builtInDrivers.ts"
 import * as SourceControlProviderRegistry from "./sourceControl/SourceControlProviderRegistry.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
-import * as VcsProjectConfig from "./vcs/VcsProjectConfig.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
 import { failEnvironmentAuthInvalid, failEnvironmentInternal } from "./auth/http.ts";
@@ -2276,17 +2275,12 @@ export const refreshGitStatus = (
     .refreshStatus(cwd)
     .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid);
 
-const CHANGELIST_ACTIONS_THAT_REWRITE_FILES: ReadonlySet<ChangelistAction["type"]> = new Set([
-  "revert",
-  "resolve",
-  "unshelve",
-  "sync",
-  "switchStream",
-]);
-
 const captureBeforeCheckout = (operation: string, cwd: string) =>
   Effect.context<Effect.Services<ReturnType<typeof assertCheckoutIdle>>>().pipe(
-    Effect.map((services) => assertCheckoutIdle(operation, cwd).pipe(Effect.provide(services))),
+    Effect.map(
+      (services) => (workspaceRoot?: string) =>
+        assertCheckoutIdle(operation, cwd, workspaceRoot).pipe(Effect.provide(services)),
+    ),
   );
 
 export const runGitStackedActionStream = (
@@ -5019,7 +5013,9 @@ const layerWsRpc = (
                   input.cwd,
                 ).pipe(
                   Effect.flatMap((beforeCheckout) =>
-                    gitWorkflow.preparePullRequestThread(input, { beforeCheckout }),
+                    gitWorkflow.preparePullRequestThread(input, {
+                      beforeCheckout: beforeCheckout(),
+                    }),
                   ),
                 )
               : gitWorkflow.preparePullRequestThread(input)
@@ -5075,7 +5071,7 @@ const layerWsRpc = (
             (input.switchRef
               ? captureBeforeCheckout("GitWorkflowService.createRef", input.cwd).pipe(
                   Effect.flatMap((beforeCheckout) =>
-                    gitWorkflow.createRef(input, { beforeCheckout }),
+                    gitWorkflow.createRef(input, { beforeCheckout: beforeCheckout() }),
                   ),
                 )
               : gitWorkflow.createRef(input)
@@ -5088,7 +5084,9 @@ const layerWsRpc = (
             ),
           [WS_METHODS.vcsSwitchRef]: (input) =>
             captureBeforeCheckout("GitWorkflowService.switchRef", input.cwd).pipe(
-              Effect.flatMap((beforeCheckout) => gitWorkflow.switchRef(input, { beforeCheckout })),
+              Effect.flatMap((beforeCheckout) =>
+                gitWorkflow.switchRef(input, { beforeCheckout: beforeCheckout() }),
+              ),
               Effect.tap(() => vcsStatusBroadcaster.refreshAfterCheckout(input.cwd)),
             ),
           [WS_METHODS.vcsInit]: (input) =>
@@ -5097,12 +5095,11 @@ const layerWsRpc = (
               .pipe(Effect.tap(() => refreshStatusForCwd(input.cwd))),
           [WS_METHODS.changelistsList]: (input) => changelists.list(input),
           [WS_METHODS.changelistsRun]: (input) =>
-            CHANGELIST_ACTIONS_THAT_REWRITE_FILES.has(input.action.type)
+            WorkspaceChangelists.changelistActionRewritesFiles(input.action)
               ? captureBeforeCheckout("WorkspaceChangelists.run", input.cwd).pipe(
                   Effect.flatMap((assertIdle) =>
-                    changelists.run(
-                      input,
-                      assertIdle.pipe(
+                    changelists.run(input, (workspaceRoot) =>
+                      assertIdle(workspaceRoot).pipe(
                         Effect.mapError(
                           (cause) =>
                             new ChangelistError({
@@ -5353,6 +5350,8 @@ export const layer = Layer.unwrap(
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const sql = yield* SqlClient.SqlClient;
+    // One for all connections: a driver can keep a session with its server and files on disk.
+    const vcsDrivers = yield* VcsDriverRegistry.VcsDriverRegistry;
     return makeWsRoute((connection) =>
       RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
         Effect.provide(
@@ -5408,9 +5407,7 @@ export const layer = Layer.unwrap(
                     SourceControlProviderRegistry.layer.pipe(
                       Layer.provide(SourceControlBuiltInDrivers.layer),
                       Layer.provideMerge(GitVcsDriver.layer),
-                      Layer.provide(
-                        VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer)),
-                      ),
+                      Layer.provide(Layer.succeed(VcsDriverRegistry.VcsDriverRegistry, vcsDrivers)),
                     ),
                   ),
                 ),

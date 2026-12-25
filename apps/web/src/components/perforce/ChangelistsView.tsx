@@ -349,12 +349,17 @@ export function ChangelistsView(props: {
 
   const { data } = query;
   const disabled = isRunning || !canWrite;
+  const otherStreams = (data?.streams ?? []).filter((stream) => stream !== data?.stream);
   const openPaths = new Set(
     data?.changelists.flatMap((changelist) => changelist.files.map((file) => file.path)),
   );
   const current = new Set([...selected].filter((path) => openPaths.has(path)));
 
+  // A second click can come before the first one has disabled the button.
+  const running = useRef(false);
   const perform = async (action: ChangelistAction, confirm?: string) => {
+    if (running.current) return;
+    running.current = true;
     setIsRunning(true);
     setError(null);
     setNotices([]);
@@ -362,6 +367,7 @@ export function ChangelistsView(props: {
       environmentId,
       input: { cwd, action, ...(confirm === undefined ? {} : { confirm }) },
     });
+    running.current = false;
     setIsRunning(false);
     if (result._tag === "Failure") {
       setPreview(null);
@@ -373,11 +379,12 @@ export function ChangelistsView(props: {
       query.refresh();
       return;
     }
-    setDraft(null);
+    // The description stays until it is used, to go back to from the preview.
     if (result.value._tag === "Preview") {
       setPreview(result.value);
       return;
     }
+    setDraft(null);
     setPreview(null);
     setSelected(new Set());
     setNotices([
@@ -397,8 +404,8 @@ export function ChangelistsView(props: {
     setDraft(next);
   };
   const back = () => {
+    if (preview === null) setDraft(null);
     setPreview(null);
-    setDraft(null);
     setError(null);
   };
   const title = preview ? messages(ACTION_TITLES[preview.action.type]) : (draft?.title ?? null);
@@ -491,7 +498,7 @@ export function ChangelistsView(props: {
                 >
                   <T>Find changed files</T>
                 </Button>
-                {data.streams === undefined ? null : (
+                {otherStreams.length === 0 ? null : (
                   <Menu>
                     <MenuTrigger
                       render={<Button variant="outline" size="xs" disabled={disabled} />}
@@ -499,16 +506,14 @@ export function ChangelistsView(props: {
                       <T>Switch stream</T>
                     </MenuTrigger>
                     <MenuPopup>
-                      {data.streams
-                        .filter((stream) => stream !== data.stream)
-                        .map((stream) => (
-                          <MenuItem
-                            key={stream}
-                            onClick={() => void perform({ type: "switchStream", stream })}
-                          >
-                            <span dir="ltr">{stream}</span>
-                          </MenuItem>
-                        ))}
+                      {otherStreams.map((stream) => (
+                        <MenuItem
+                          key={stream}
+                          onClick={() => void perform({ type: "switchStream", stream })}
+                        >
+                          <span dir="ltr">{stream}</span>
+                        </MenuItem>
+                      ))}
                     </MenuPopup>
                   </Menu>
                 )}

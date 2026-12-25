@@ -5,11 +5,12 @@ import * as NodePath from "node:path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 
+import { loadP4, type P4Module } from "./rip4.ts";
+
 const FOLDERS_AT_ONCE = 64;
 /** Never part of a game's source, and big enough to use up the time limit. */
 const SKIPPED_FOLDERS = new Set([".git", "node_modules"]);
 
-type P4Module = typeof import("@rip4/p4");
 type IgnoreRules = Awaited<ReturnType<P4Module["loadP4IgnoreRules"]>>;
 
 export interface LooseFilesInput {
@@ -32,7 +33,7 @@ export const findLooseFiles = Effect.fn("perforceLooseFiles.findLooseFiles")(fun
 ) {
   const env = yield* HostProcess.Environment;
   const platform = yield* HostProcess.Platform;
-  const p4 = yield* Effect.promise(() => import("@rip4/p4"));
+  const p4 = loadP4();
   const deadline = performance.now() + input.timeLimitMs;
   const loadRules = (folder: string) => p4.loadP4IgnoreRules(folder, { env });
   const [configured, rootRules] = yield* Effect.all([
@@ -50,8 +51,15 @@ export const findLooseFiles = Effect.fn("perforceLooseFiles.findLooseFiles")(fun
 
   /** A later `!` rule can bring back something inside an ignored folder. */
   const canSkip = (folder: string, rules: IgnoreRules) => {
-    const { ignored, rule } = p4.matchP4Ignore(NodePath.join(folder, "x"), rules);
-    return ignored && !rules.slice(0, rules.indexOf(rule!)).some((other) => other.negated);
+    // One rule covers names with nothing in common only if it covers the folder.
+    const [one, other] = ["x", "0"].map((name) =>
+      p4.matchP4Ignore(NodePath.join(folder, name), rules),
+    );
+    return (
+      one!.ignored &&
+      one!.rule === other!.rule &&
+      !rules.slice(0, rules.indexOf(one!.rule!)).some((earlier) => earlier.negated)
+    );
   };
   const visit = async ({ folder, rules: inherited }: (typeof pending)[number]) => {
     // A folder can disappear, or belong to somebody else.

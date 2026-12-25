@@ -17,7 +17,8 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
 import * as ContentDiffStore from "../../vcs/contentDiffStore.ts";
-import { SWARM, SwarmConnections, SwarmError } from "./SwarmConnections.ts";
+import { PerforceError } from "../../vcs/PerforceConnections.ts";
+import { fromPerforce, SWARM, SwarmConnections, SwarmError } from "./SwarmConnections.ts";
 import * as SwarmDiffs from "./swarmDiffs.ts";
 import {
   parseVersionId,
@@ -61,8 +62,13 @@ const CONTEXT_LINES = 5;
 type ReviewRef = ProviderRepositoryRef & { readonly number: number };
 
 const isSwarmError = Schema.is(SwarmError);
+const isPerforceError = Schema.is(PerforceError);
 const fail = (operation: string) => (cause: unknown) => {
-  const known = isSwarmError(cause) ? cause : null;
+  const known = isSwarmError(cause)
+    ? cause
+    : isPerforceError(cause)
+      ? fromPerforce(operation)(cause)
+      : null;
   const detail = known?.detail ?? (cause instanceof Error ? cause.message : "The request failed.");
   return new PullRequestProviderError({
     provider: SWARM,
@@ -135,7 +141,7 @@ export const make = Effect.gen(function* () {
   // A version's content never changes, but submitting it moves the content from a shelf.
   const versions = yield* Cache.makeWith(
     (key: string) => {
-      const [version = "", , ...ref] = key.split("\n");
+      const [, version = "", , ...ref] = key.split("\n");
       const input = parseReviewKey(ref.join("\n"));
       return Effect.gen(function* () {
         const connection = yield* connect(input);
@@ -153,8 +159,14 @@ export const make = Effect.gen(function* () {
     const version = commit === undefined ? review.versions.length : parseVersionId(commit);
     if (version === null) return yield* refuse("getDiff", "Swarm names versions v1, v2 and so on.");
     const pending = review.versions[version - 1]?.pending ?? false;
-    return yield* Cache.get(versions, `${version}\n${pending}\n${reviewKey(input)}`);
+    // Another user may see less, and another workspace names the files differently.
+    const { workspace } = yield* connect(input);
+    const viewer = `${workspace.account}\0${workspace.name}`;
+    return yield* Cache.get(versions, `${viewer}\n${version}\n${pending}\n${reviewKey(input)}`);
   });
+
+  // The cached versions name contents of the store.
+  const collector = yield* ContentDiffStore.makeCollector(store, Cache.invalidateAll(versions));
 
   /** Runs one write as the workspace's user, and drops what was read before it. */
   const write = <A>(
@@ -223,12 +235,16 @@ export const make = Effect.gen(function* () {
   ) {
     const diff = yield* readDiff(input, versionId(version));
     const file = diff.files.find((candidate) => candidate.path === comment.path);
-    if (file === undefined || file.isBinary) {
+    if (file === undefined || file.isUnread) {
       return yield* refuse("submitReview", `${comment.path} has no lines to comment on.`);
     }
     const { side, line } = anchorOf(comment);
     const { stdout } = yield* store.read(diff.trees[side], comment.path, FILE_MAX_BYTES);
-    const content = stdout.split(/\r?\n/).slice(Math.max(0, line - CONTEXT_LINES), line);
+    const lines = stdout.split(/\r?\n/);
+    if (line > lines.length) {
+      return yield* refuse("submitReview", `${comment.path} has no line ${line} in this version.`);
+    }
+    const content = lines.slice(Math.max(0, line - CONTEXT_LINES), line);
     return {
       file: file.depotFile,
       version,
@@ -246,6 +262,16 @@ export const make = Effect.gen(function* () {
       unauthenticated: "Run p4 login -a on the server to read Swarm reviews.",
     },
 
+    // One Swarm serves many Perforce accounts, and each folder has its own.
+    credentialScope: ({ cwd }) =>
+      cwd === undefined
+        ? Effect.succeed("")
+        : connections.open(cwd).pipe(
+            Effect.map(({ workspace }) => workspace.user),
+            Effect.scoped,
+            Effect.orElseSucceed(() => ""),
+          ),
+
     getViewer: Effect.fn("SwarmPullRequestProvider.getViewer")(
       function* (input) {
         return (yield* connect(input)).workspace.user;
@@ -256,11 +282,12 @@ export const make = Effect.gen(function* () {
 
     listChangeRequests: Effect.fn("SwarmPullRequestProvider.listChangeRequests")(
       function* (input) {
-        const { run, baseUrl } = yield* connect(input);
+        const { run, baseUrl, workspace } = yield* connect(input);
         const states = swarmStatesFor(input.state);
         const items: ProviderChangeRequest[] = [];
         let after = Number(input.cursor?.resumeAfter) || undefined;
         let hasMore = true;
+        let hasUnread = false;
         for (
           let page = 0;
           page < MAX_LIST_PAGES && hasMore && items.length < input.limit;
@@ -285,16 +312,20 @@ export const make = Effect.gen(function* () {
             ),
           );
           for (const review of listed.reviews) {
-            if (input.involvement === "reviewing" && review.author === input.viewer) continue;
+            if (input.involvement === "reviewing" && review.author === workspace.user) continue;
             const item = toChangeRequest(review, baseUrl);
             if (input.state === "all" || item.state === input.state) items.push(item);
           }
-          hasMore = listed.lastSeen !== null && listed.reviews.length + listed.skipped >= max;
-          after = listed.lastSeen ?? undefined;
+          hasUnread ||= listed.skipped > 0;
+          const next = listed.lastSeen;
+          // Newest first, so a position that does not go down would read the same page again.
+          const advances = next !== null && next > 0 && (from === undefined || next < from);
+          hasMore = advances && listed.reviews.length + listed.skipped >= max;
+          after = advances ? next : undefined;
         }
         return {
           items,
-          truncated: hasMore,
+          truncated: hasMore || hasUnread,
           continues: hasMore,
           ...(hasMore && after !== undefined ? { resumeAfter: String(after) } : {}),
         };
@@ -380,7 +411,7 @@ export const make = Effect.gen(function* () {
     getDiff: Effect.fn("SwarmPullRequestProvider.getDiff")(
       function* (input) {
         const { trees, isPartial } = yield* readDiff(input, input.commit);
-        const patch = yield* store.diff(trees, {
+        const { stdout: patch, stdoutTruncated } = yield* store.diff(trees, {
           format: "patch",
           ignoreWhitespace: false,
           maxOutputBytes: PATCH_MAX_BYTES,
@@ -388,10 +419,12 @@ export const make = Effect.gen(function* () {
         });
         return {
           patch,
-          truncated: isPartial || Buffer.byteLength(patch) >= PATCH_MAX_BYTES,
+          truncated: isPartial || stdoutTruncated,
           nextCursor: null,
         };
       },
+      Effect.scoped,
+      collector.use,
       Effect.mapError(fail("getDiff")),
     ),
 
@@ -407,6 +440,8 @@ export const make = Effect.gen(function* () {
           nextCursor: null,
         };
       },
+      Effect.scoped,
+      collector.use,
       Effect.mapError(fail("getDiffFilePaths")),
     ),
 
@@ -421,6 +456,8 @@ export const make = Effect.gen(function* () {
         ]);
         return { oldContents, newContents };
       },
+      Effect.scoped,
+      collector.use,
       Effect.mapError(fail("getDiffFileContents")),
     ),
 
@@ -433,6 +470,8 @@ export const make = Effect.gen(function* () {
           truncated: isPartial,
         };
       },
+      Effect.scoped,
+      collector.use,
       Effect.mapError(fail("getFileStats")),
     ),
 
@@ -451,6 +490,8 @@ export const make = Effect.gen(function* () {
           complete: !isPartial,
         };
       },
+      Effect.scoped,
+      collector.use,
       Effect.mapError(fail("getFileRevisions")),
     ),
 
@@ -493,6 +534,9 @@ export const make = Effect.gen(function* () {
           return yield* refuse("submitReview", "The review has a newer version. Look at it first.");
         }
         // Everything that can be refused is checked before the first comment is posted.
+        if (version < 1 && (input.verdict !== "comment" || input.comments.length > 0)) {
+          return yield* refuse("submitReview", "Swarm is still reading the files of this review.");
+        }
         const contexts = yield* Effect.forEach(input.comments, (comment) =>
           inlineContext(input, version, comment),
         );
@@ -522,16 +566,27 @@ export const make = Effect.gen(function* () {
           client.vote(input.number, version, vote, signal),
         );
       },
+      Effect.scoped,
+      collector.use,
       Effect.mapError(fail("submitReview")),
     ),
 
     listReviewerCandidates: Effect.fn("SwarmPullRequestProvider.listReviewerCandidates")(
       function* (input) {
         const [{ workspace }, review] = yield* Effect.all([connect(input), getReview(input)]);
-        const { records } = yield* workspace.run("users", (p4) =>
-          p4.run("users", ["-m", String(MAX_USERS)]),
-        );
         const query = input.query?.trim().toLowerCase() ?? "";
+        const list = (...names: ReadonlyArray<string>) =>
+          workspace.run("users", (p4) => p4.run("users", ["-m", String(MAX_USERS), ...names]));
+        const { records: first } = yield* list();
+        // Past the first ones Perforce finds users by login only, and the case as it is typed.
+        const typed = input.query?.trim() ?? "";
+        const { records: found } =
+          first.length < MAX_USERS || !/^[\w.-]+$/u.test(typed)
+            ? { records: [] }
+            : yield* list(...new Set([typed, query].map((name) => `*${name}*`)));
+        const records = [
+          ...new Map([...first, ...found].map((record) => [record.User, record])).values(),
+        ];
         const matches = records.flatMap(({ User: login, FullName: name }) =>
           login === undefined ||
           login === review.author ||
@@ -549,7 +604,7 @@ export const make = Effect.gen(function* () {
         );
         return {
           candidates: matches.slice(0, MAX_CANDIDATES),
-          truncated: matches.length > MAX_CANDIDATES || records.length >= MAX_USERS,
+          truncated: matches.length > MAX_CANDIDATES || first.length >= MAX_USERS,
         };
       },
       Effect.scoped,

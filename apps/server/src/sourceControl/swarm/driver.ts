@@ -13,7 +13,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { SWARM, SwarmConnections } from "./SwarmConnections.ts";
+import { SWARM, SwarmConnections, SwarmError } from "./SwarmConnections.ts";
 import * as SwarmPullRequestProvider from "./SwarmPullRequestProvider.ts";
 
 const isProviderError = Schema.is(SourceControlProviderError);
@@ -33,15 +33,22 @@ const make = Effect.gen(function* () {
   const getChangeRequest: SourceControlProvider.SourceControlProvider["Service"]["getChangeRequest"] =
     Effect.fn("SwarmSourceControlProvider.getChangeRequest")(
       function* ({ cwd, reference }) {
-        const url = parseUrl(reference);
-        const number =
-          url === null
-            ? Number(reference.replace(/^#/u, ""))
-            : definition.parseChangeRequestUrl(url)?.number;
-        if (number === undefined || !Number.isSafeInteger(number) || number < 1) {
+        const { host, baseUrl } = yield* connections.open(cwd);
+        const reviews = `${baseUrl}/reviews/`;
+        const isUrl = parseUrl(reference) !== null;
+        if (isUrl && !reference.startsWith(reviews)) {
+          return yield* new SwarmError({
+            operation: "getChangeRequest",
+            reason: "not-found",
+            detail: `This workspace's Perforce server uses the Swarm server ${host}.`,
+          });
+        }
+        const number = Number(
+          isUrl ? /^\d+/u.exec(reference.slice(reviews.length))?.[0] : reference.replace(/^#/u, ""),
+        );
+        if (!Number.isSafeInteger(number) || number < 1) {
           return yield* unsupported("getChangeRequest")({ cwd });
         }
-        const { host } = yield* connections.open(cwd);
         const review = yield* pullRequests.getChangeRequest({
           cwd,
           host,

@@ -14,12 +14,12 @@ import * as ContentDiffStore from "./contentDiffStore.ts";
 import type * as PerforceConnections from "./PerforceConnections.ts";
 import { findLooseFiles } from "./perforceLooseFiles.ts";
 import * as WorkspaceFiles from "./perforceWorkspaceFiles.ts";
+import { loadP4 } from "./rip4.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 
 // Files past this one are recorded by size and time, so that they still show as changed.
 const MAX_READ_FILES = 1_000;
 const MAX_LOOSE_FILES = 1_000;
-const FSTAT_BATCH = 200;
 const MAX_SUBMITTED_CHANGES = 20;
 const MAX_SUBMITTED_FILES = 1_000;
 // A turn waits for the first checkpoint of its thread, which has five seconds in all.
@@ -57,6 +57,8 @@ const CheckpointState = Schema.Struct({
   hasLooseFiles: Schema.Boolean,
   /** The newest submitted change on the server. */
   change: Schema.Number,
+  /** Whose revisions the entries name; absent from an earlier version. */
+  server: Schema.optionalKey(Schema.String),
   entries: Schema.Array(CheckpointEntry),
 });
 type CheckpointState = typeof CheckpointState.Type;
@@ -184,14 +186,12 @@ export const make = Effect.fn("PerforceCheckpoints.make")(function* () {
     }
     const submitted = [...first].slice(0, MAX_SUBMITTED_FILES);
     if (submitted.length === 0) return [];
-    const { where } = yield* Effect.promise(() => import("@rip4/p4"));
-    const mappings = yield* workspace.run("where", (p4) =>
-      where(
-        p4,
-        submitted.map(([depotFile]) => depotFile),
-      ),
+    const { where } = loadP4();
+    const mappings = yield* Effect.forEach(
+      WorkspaceFiles.batches(submitted.map(([depotFile]) => depotFile)),
+      (batch) => workspace.run("where", (p4) => where(p4, batch)),
     );
-    return mappings.flatMap((mapping): ReadonlyArray<WorkspaceFiles.WorkspaceFile> => {
+    return mappings.flat().flatMap((mapping): ReadonlyArray<WorkspaceFiles.WorkspaceFile> => {
       const file = first.get(mapping.depotFile);
       const name = WorkspaceFiles.workspaceRelativePath(mapping.clientFile, workspace.name);
       return mapping.excluded || file === undefined || name === null
@@ -214,11 +214,14 @@ export const make = Effect.fn("PerforceCheckpoints.make")(function* () {
     previous: CheckpointState | null,
     listed: ReadonlySet<string>,
   ) {
+    const key = (name: string) => WorkspaceFiles.nameKey(workspace, name);
     const { Options: options } = yield* workspace.run("client", (p4) => p4.clientSpec());
     const isAllWrite = options.includes("allwrite");
     // Everything can be written to in such a workspace, so only the time tells what a turn changed.
-    const since = isAllWrite || previous?.hasLooseFiles === false ? previous?.takenAt : null;
-    if (since === undefined) return null;
+    const isByTime = isAllWrite || previous?.hasLooseFiles === false;
+    if (isByTime && previous === null) return null;
+    // Some file systems keep whole seconds only.
+    const since = isByTime ? previous!.takenAt - RACY_MS : null;
     const found = yield* findLooseFiles({
       folder: workspace.folder,
       excluded: new Set(
@@ -234,22 +237,23 @@ export const make = Effect.fn("PerforceCheckpoints.make")(function* () {
     }
     const names = found
       .map((file) => path.relative(workspace.root, file).split(path.sep).join("/"))
-      .filter((name) => !listed.has(name) && !/[\r\n]/.test(name));
+      .filter((name) => !listed.has(key(name)) && !/[\r\n]/.test(name));
     const synced = new Map<string, WorkspaceFiles.WorkspaceFile>();
-    for (let at = 0; at < names.length; at += FSTAT_BATCH) {
-      const batch = names
-        .slice(at, at + FSTAT_BATCH)
-        .map((name) => WorkspaceFiles.clientPath(name, workspace.name));
-      for (const stat of yield* workspace.run("fstat", (p4) => p4.fstat(batch))) {
+    for (const batch of WorkspaceFiles.batches(
+      names
+        .filter(WorkspaceFiles.isNameable)
+        .map((name) => WorkspaceFiles.clientPath(name, workspace.name)),
+    )) {
+      for (const stat of yield* workspace.run("fstat", (p4) => p4.fstat([...batch]))) {
         const file = WorkspaceFiles.describeSynced(stat, workspace);
-        if (file !== null) synced.set(file.path, file);
+        if (file !== null) synced.set(key(file.path), file);
       }
     }
     return {
       isComplete: since === null,
       files: names.map(
         (name): WorkspaceFiles.WorkspaceFile =>
-          synced.get(name) ?? { path: name, baseKey: null, hasLocal: true, isUnread: false },
+          synced.get(key(name)) ?? { path: name, baseKey: null, hasLocal: true, isUnread: false },
       ),
     };
   });
@@ -261,6 +265,15 @@ export const make = Effect.fn("PerforceCheckpoints.make")(function* () {
   ) {
     const takenAt = yield* Clock.currentTimeMillis;
     const workspace = yield* openWorkspace(input.cwd);
+    const key = (name: string) => WorkspaceFiles.nameKey(workspace, name);
+    if (previous !== null && previous.server === (workspace.server ?? "")) {
+      for (const { baseKey, base, isUnread, size } of previous.entries) {
+        // A file that was not read has a placeholder for its revision.
+        if (baseKey === null || base === null || isUnread || WorkspaceFiles.isTooLarge(size))
+          continue;
+        reader.remember(workspace, baseKey, base);
+      }
+    }
     const folder = path.relative(workspace.root, workspace.folder).split(path.sep).join("/");
     const excluded = (input.excludePaths ?? []).map((name) =>
       folder === "" ? name : `${folder}/${name}`,
@@ -273,11 +286,11 @@ export const make = Effect.fn("PerforceCheckpoints.make")(function* () {
       p4.changes({ status: "submitted", max: 1, longDescriptions: false }),
     );
     const change = newest?.change ?? 0;
-    const earlier = new Map(previous?.entries.map((entry) => [entry.path, entry]));
+    const earlier = new Map(previous?.entries.map((entry) => [key(entry.path), entry]));
     const files = new Map<string, WorkspaceFiles.WorkspaceFile>();
     const list = (file: WorkspaceFiles.WorkspaceFile | null) => {
-      if (file !== null && isCovered(file.path) && !files.has(file.path)) {
-        files.set(file.path, file);
+      if (file !== null && isCovered(file.path) && !files.has(key(file.path))) {
+        files.set(key(file.path), file);
       }
     };
     for (const file of yield* workspace.run("opened", (p4) => p4.opened())) {
@@ -305,7 +318,7 @@ export const make = Effect.fn("PerforceCheckpoints.make")(function* () {
     loose?.files.forEach(list);
 
     const listed = [...files.values()].map((file, index): WorkspaceFiles.WorkspaceFile => {
-      const entry = earlier.get(file.path);
+      const entry = earlier.get(key(file.path));
       return {
         ...file,
         isUnread: file.isUnread || entry?.isUnread === true || index >= MAX_READ_FILES,
@@ -321,6 +334,7 @@ export const make = Effect.fn("PerforceCheckpoints.make")(function* () {
       takenAt,
       hasLooseFiles: loose?.isComplete ?? false,
       change,
+      server: workspace.server ?? "",
       entries: listed.map(({ path: name, baseKey, isUnread }, index): CheckpointEntry => ({
         path: name,
         baseKey,
@@ -372,9 +386,6 @@ export const make = Effect.fn("PerforceCheckpoints.make")(function* () {
               ? null
               : yield* store.resolveCommit(input.previousCheckpointRef);
           const previous = previousCommit === null ? null : yield* readState(store, previousCommit);
-          for (const { baseKey, base } of previous?.entries ?? []) {
-            if (baseKey !== null && base !== null) reader.remember(baseKey, base);
-          }
           const state = yield* takeState(input, reader, previous);
           const [stateId] = yield* store.addContents([
             new TextEncoder().encode(yield* encodeState(state)),
@@ -432,12 +443,14 @@ export const make = Effect.fn("PerforceCheckpoints.make")(function* () {
           const trees = yield* store.trees(
             pairCheckpoints(yield* readState(store, from), yield* readState(store, to)),
           );
-          return yield* store.diff(trees, {
-            format: input.format ?? "patch",
-            ignoreWhitespace: input.ignoreWhitespace,
-            ...(input.filePaths === undefined ? {} : { paths: input.filePaths }),
-            maxOutputBytes: input.maxOutputBytes ?? VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
-          });
+          return yield* store
+            .diff(trees, {
+              format: input.format ?? "patch",
+              ignoreWhitespace: input.ignoreWhitespace,
+              ...(input.filePaths === undefined ? {} : { paths: input.filePaths }),
+              maxOutputBytes: input.maxOutputBytes ?? VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+            })
+            .pipe(Effect.map(({ stdout }) => stdout));
         }),
       );
     },

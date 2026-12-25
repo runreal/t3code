@@ -40,6 +40,11 @@ const thread = (id: string, extra: Partial<PullRequestReviewThread> = {}) =>
 it("tells Swarm reviews from pull requests", () => {
   expect(isSwarmReview({ repository: "swarm/reviews" })).toBe(true);
   expect(isSwarmReview({ repository: "acme/web" })).toBe(false);
+  const repository = "swarm/reviews";
+  expect(isSwarmReview({ repository, host: "reviews.example.com" })).toBe(true);
+  expect(isSwarmReview({ repository, host: "github.com" })).toBe(false);
+  const url = "https://github.com/swarm/reviews/pull/7";
+  expect(isSwarmReview({ repository, url })).toBe(false);
 });
 
 describe("swarmReviewState", () => {

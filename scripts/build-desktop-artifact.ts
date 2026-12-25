@@ -43,7 +43,7 @@ import {
 } from "./lib/cli-external-packages.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
 import { selectDesktopRuntimeExternalDependencies } from "./lib/desktop-external-packages.ts";
-import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
+import { resolveCatalogDependencies, VENDOR_FOLDER } from "./lib/resolve-catalog.ts";
 import { resolveTaggedSourceVersion } from "./lib/tagged-source-version.ts";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
@@ -3363,6 +3363,11 @@ export const stageWindowsServerSidecar = Effect.fn("stageWindowsServerSidecar")(
     yield* fs.copy(path.join(input.repoRoot, "patches"), path.join(serverStageDir, "patches"));
   }
 
+  yield* fs.copy(
+    path.join(input.repoRoot, VENDOR_FOLDER),
+    path.join(serverStageDir, VENDOR_FOLDER),
+  );
+
   yield* Effect.log("[desktop-artifact] Installing server sidecar runtime externals...");
   const installCommand = yield* resolveSpawnCommand("vp", [...STAGE_INSTALL_ARGS]);
   yield* runCommand(
@@ -3372,6 +3377,7 @@ export const stageWindowsServerSidecar = Effect.fn("stageWindowsServerSidecar")(
     }),
     { label: "vp install --prod (server sidecar)", verbose: input.verbose },
   );
+  yield* fs.remove(path.join(serverStageDir, VENDOR_FOLDER), { recursive: true });
 
   yield* pruneOnnxBindings(serverStageDir, "win", input.arch);
   yield* pruneCursorSdkBuilds(serverStageDir);
@@ -4295,6 +4301,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     yield* fs.copy(path.join(repoRoot, "patches"), path.join(stageAppDir, "patches"));
   }
 
+  yield* fs.copy(path.join(repoRoot, VENDOR_FOLDER), path.join(stageAppDir, VENDOR_FOLDER));
+
   yield* Effect.log("[desktop-artifact] Installing staged production dependencies...");
   const installCommand = yield* resolveSpawnCommand("vp", [...STAGE_INSTALL_ARGS]);
   yield* runCommand(
@@ -4304,6 +4312,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     }),
     { label: "vp install --prod", verbose: options.verbose },
   );
+  yield* fs.remove(path.join(stageAppDir, VENDOR_FOLDER), { recursive: true });
   yield* stageClerkPasskeyNativeBinaries(stageAppDir, options.platform, options.arch);
   yield* stageKeyringNativeBinaries(stageAppDir, options.platform, options.arch);
   if (options.platform !== "win") {

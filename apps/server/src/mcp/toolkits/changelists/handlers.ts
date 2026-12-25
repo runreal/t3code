@@ -1,13 +1,21 @@
 import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import { changelistActionNeedsPreview } from "@t3tools/contracts/changelists";
+import {
+  changelistActionNeedsPreview,
+  ChangelistError,
+  type ChangelistRunInput,
+  type ChangelistRunResult,
+} from "@t3tools/contracts/changelists";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { SWARM_REPOSITORY } from "@t3tools/source-control-swarm/shared/definition";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
-import { sourceControlDefinitions } from "../../../sourceControl/sourceControlDefinitions.ts";
-import { threadPullRequestKeyOf } from "../../../sourceControl/threadPullRequests.ts";
+import {
+  normalizeThreadPullRequestKey,
+  threadPullRequestKeyOf,
+} from "../../../sourceControl/threadPullRequests.ts";
 import * as WorkspaceChangelists from "../../../vcs/WorkspaceChangelists.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { assertFullAccess, readThread, unavailable } from "../../threadAccess.ts";
@@ -34,13 +42,35 @@ const callerWorkspace = Effect.fn("ChangelistsToolkit.callerWorkspace")(function
   return { caller, cwd: thread.worktreePath ?? project.value.workspaceRoot };
 });
 
+/** `p4` in the agent's shell would ask for these too. */
+const assertAllowed = Effect.fn("ChangelistsToolkit.assertAllowed")(function* (
+  caller: Parameters<typeof assertFullAccess>[0],
+  input: Pick<ChangelistRunInput, "action" | "confirm">,
+) {
+  if (input.confirm !== undefined && changelistActionNeedsPreview(input.action)) {
+    yield* assertFullAccess(
+      caller,
+      "Only a thread with full access can do this without asking. Tell the user what to do in the thread's Perforce panel.",
+    );
+  } else if (caller.limits.interactionMode === "plan") {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "This thread is in plan mode, which changes nothing.",
+    });
+  }
+});
+
 const linkReview = Effect.fn("ChangelistsToolkit.linkReview")(function* (
   threadId: ThreadId,
-  url: string,
+  { url, number }: NonNullable<Extract<ChangelistRunResult, { readonly _tag: "Done" }>["review"]>,
 ) {
   const threads = yield* ThreadManagement.ThreadManagementService;
-  const target = sourceControlDefinitions.parseChangeRequestUrl(url)?.link;
-  if (target === undefined) return yield* Effect.die("not a review address");
+  // Not read from the URL's name: a server can have any.
+  const target = normalizeThreadPullRequestKey({
+    host: new URL(url).host,
+    repository: SWARM_REPOSITORY,
+    number,
+  });
   yield* threads.dispatch({
     type: "thread.pull-request.link",
     // Stable, so a later version of the review does not bring back a link that was removed.
@@ -72,22 +102,27 @@ export const layer = McpToolAccess.toLayer(ChangelistsToolkit, {
   perforce_run: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const { caller, cwd } = yield* callerWorkspace();
-      // `p4` in the agent's shell would ask for these too.
-      if (input.confirm !== undefined && changelistActionNeedsPreview(input.action)) {
-        yield* assertFullAccess(
-          caller,
-          "Only a thread with full access can do this without asking. Tell the user what to do under Changelists in the thread's details.",
+      yield* assertAllowed(caller, input);
+      const services = yield* Effect.context<Effect.Services<ReturnType<typeof readThread>>>();
+      // The wait for other work can be long, and the user can change the thread's access meanwhile.
+      const beforeWrite = () =>
+        readThread().pipe(
+          Effect.flatMap((current) => assertAllowed(current, input)),
+          Effect.mapError(
+            (cause) =>
+              new ChangelistError({
+                operation: input.action.type,
+                cwd,
+                detail: cause.message,
+                cause,
+              }),
+          ),
+          Effect.provide(services),
         );
-      } else if (caller.limits.interactionMode === "plan") {
-        return yield* new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message: "This thread is in plan mode, which changes nothing.",
-        });
-      }
       const changelists = yield* WorkspaceChangelists.WorkspaceChangelists;
-      const result = firstFiles(yield* changelists.run({ ...input, cwd }));
+      const result = firstFiles(yield* changelists.run({ ...input, cwd }, beforeWrite));
       if (result._tag !== "Done" || result.review === undefined) return result;
-      return yield* linkReview(caller.projection.thread.id, result.review.url).pipe(
+      return yield* linkReview(caller.projection.thread.id, result.review).pipe(
         Effect.as(result),
         Effect.catchCause(() =>
           Effect.succeed({

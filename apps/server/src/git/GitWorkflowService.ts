@@ -306,6 +306,18 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
       Effect.flatMap(({ repository }) => withCheckoutLease(repository.rootPath, pull)),
     );
 
+  // Absent while its flag is off; Git folders then cost no further lookup.
+  const hasPerforce = yield* Effect.cached(Effect.isSuccess(registry.get("perforce")));
+  /** Git would answer for a repository around such a workspace. */
+  const unlessPerforce = Effect.fn("GitWorkflowService.unlessPerforce")(function* <A>(
+    cwd: string,
+    read: Effect.Effect<A | null>,
+  ) {
+    if (!(yield* hasPerforce)) return yield* read;
+    const handle = yield* registry.detect({ cwd }).pipe(Effect.orElseSucceed(() => null));
+    return handle?.kind === "perforce" ? null : yield* read;
+  });
+
   const detectGitRepositoryForStatus = Effect.fn("GitWorkflowService.detectGitRepositoryForStatus")(
     function* (operation: string, cwd: string) {
       const handle = yield* registry.detect({ cwd }).pipe(
@@ -480,24 +492,33 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
     }),
     invalidateLocalStatus: gitManager.invalidateLocalStatus,
     invalidateRemoteStatus: gitManager.invalidateRemoteStatus,
-    readStatusRefreshRefs: git.readStatusRefreshRefs,
-    readStatusPoll: git.readStatusPoll,
-    readRefSnapshot: git.readRefSnapshot,
+    readStatusRefreshRefs: Effect.fn("GitWorkflowService.readStatusRefreshRefs")((cwd) =>
+      unlessPerforce(cwd, git.readStatusRefreshRefs(cwd)),
+    ),
+    readStatusPoll: Effect.fn("GitWorkflowService.readStatusPoll")((cwd, ...rest) =>
+      unlessPerforce(cwd, git.readStatusPoll(cwd, ...rest)),
+    ),
+    readRefSnapshot: Effect.fn("GitWorkflowService.readRefSnapshot")((cwd, refs) =>
+      unlessPerforce(cwd, git.readRefSnapshot(cwd, refs)),
+    ),
     invalidateStatus: gitManager.invalidateStatus,
     headPath: Effect.fn("GitWorkflowService.headPath")(function* (cwd) {
       // Clients keep watching threads whose worktree was removed; spawning there fails noisily.
       if (!(yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true)))) return null;
-      return yield* git
-        .execute({
-          operation: "GitWorkflowService.headPath",
-          cwd,
-          args: ["rev-parse", "--path-format=absolute", "--git-path", "HEAD"],
-          allowNonZeroExit: true,
-        })
-        .pipe(
-          Effect.map((result) => (result.exitCode === 0 ? result.stdout.trim() || null : null)),
-          Effect.orElseSucceed(() => null),
-        );
+      return yield* unlessPerforce(
+        cwd,
+        git
+          .execute({
+            operation: "GitWorkflowService.headPath",
+            cwd,
+            args: ["rev-parse", "--path-format=absolute", "--git-path", "HEAD"],
+            allowNonZeroExit: true,
+          })
+          .pipe(
+            Effect.map((result) => (result.exitCode === 0 ? result.stdout.trim() || null : null)),
+            Effect.orElseSucceed(() => null),
+          ),
+      );
     }),
     pullCurrentBranch: Effect.fn("GitWorkflowService.pullCurrentBranch")(function (cwd) {
       return withPullCheckoutLease(

@@ -10,7 +10,13 @@ import * as Hex from "effect/encoding/Hex";
 import type * as Scope from "effect/Scope";
 
 import type * as VcsDriver from "../../vcs/VcsDriver.ts";
-import { SwarmConnections, type SwarmError } from "./SwarmConnections.ts";
+import {
+  fromPerforce,
+  type SwarmConnection,
+  SwarmConnections,
+  type SwarmError,
+} from "./SwarmConnections.ts";
+import { workspacePaths } from "./swarmDiffs.ts";
 
 type Changelists = VcsDriver.VcsWorkspaceOps["changelists"];
 type RequestReview = Extract<ChangelistAction, { readonly type: "requestReview" }>;
@@ -21,6 +27,32 @@ const VERSION_CHECKS = 20;
 const UPDATE_CHECKS = 10;
 const VERSION_CHECK_DELAY = "500 millis";
 const PUT_AWAY = new Set(["archived", "rejected"]);
+
+const MAX_LISTED_FILES = 1_000;
+
+/** The shelf as the preview shows it; the token changes with what is on it. */
+const readShelf = Effect.fn("SwarmReviewRequests.readShelf")(
+  function* ({ workspace }: SwarmConnection, change: number) {
+    const { files } = yield* workspace.run("describe", (p4) =>
+      p4.describe(change, { shelved: true }),
+    );
+    const shown = files.slice(0, MAX_LISTED_FILES);
+    const paths = yield* workspacePaths(
+      workspace,
+      shown.map(({ depotFile }) => depotFile),
+    );
+    return {
+      _tag: "Preview" as const,
+      files: shown.map(({ depotFile, action }) => ({ path: paths.get(depotFile)!, action })),
+      fileCount: files.length,
+      warnings: [],
+      confirm: files
+        .map(({ depotFile, action, digest }) => `${depotFile} ${action} ${digest ?? ""}`)
+        .join("\n"),
+    };
+  },
+  Effect.mapError(fromPerforce("readShelf")),
+);
 
 /**
  * Requests a review of a changelist by shelving it. Shelving a changelist that has a review adds
@@ -33,7 +65,7 @@ export const make = Effect.gen(function* () {
   return Effect.fn("SwarmReviewRequests.run")(function* (
     changelists: Changelists,
     input: Omit<ChangelistRunInput, "action"> & { readonly action: RequestReview },
-    beforeWrite: Effect.Effect<void, ChangelistError>,
+    write: VcsDriver.VcsWorkspaceWrite,
   ): Effect.fn.Return<ChangelistRunResult, ChangelistError, Scope.Scope> {
     const { cwd, action } = input;
     const failure = (detail: string, cause?: unknown) =>
@@ -79,8 +111,8 @@ export const make = Effect.gen(function* () {
         : {}),
     } as const;
     const shelf = shelves
-      ? yield* changelists.run({ cwd, action: shelve }, Effect.void)
-      : { _tag: "Preview" as const, files: [], fileCount: 0, warnings: [], confirm: "" };
+      ? yield* changelists.run({ cwd, action: shelve }, (_root, run) => run)
+      : yield* readShelf(swarm, Number(change)).pipe(Effect.mapError(refused));
     if (shelf._tag !== "Preview") return yield* failure("The files could not be previewed.");
     // oxlint-disable-next-line effecttsgo/global-json-in-effect -- only hashed, to tell two requests apart
     const text = JSON.stringify([
@@ -118,8 +150,8 @@ export const make = Effect.gen(function* () {
     }
 
     const shelved = shelves
-      ? yield* changelists.run({ cwd, action: shelve, confirm: shelf.confirm }, beforeWrite)
-      : yield* Effect.as(beforeWrite, null);
+      ? yield* changelists.run({ cwd, action: shelve, confirm: shelf.confirm }, write)
+      : yield* write(swarm.workspace.root, Effect.succeed(null));
     const number =
       (shelved?._tag === "Done" ? shelved.change : undefined) ??
       (action.change === "default" ? undefined : action.change);

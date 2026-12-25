@@ -527,6 +527,8 @@ function PullRequestCodeTab({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  // A host of reviews alone keeps versions of the whole change, where Git hosts list commits.
+  const hasVersions = sourceControlClients.get(detail.provider).hostsRepositories === false;
   const fixFindingLabel = requestedFixFindingLabel ?? gt`Fix in a thread`;
   const resolvedTheme = useRenderedAppearance();
   const diffThemeName = useDiffThemeName(resolvedTheme);
@@ -1366,6 +1368,7 @@ function PullRequestCodeTab({
       // Host thread ids can collide across pull requests.
       key={`${reference.projectId}#${reference.number}:${thread.id}`}
       thread={thread}
+      showState={!hasVersions || thread.canResolve === true}
       workspaceRoot={detail.workspaceRoot}
       canReply={review.reply}
       canResolve={review.resolve && canResolvePullRequestThread(detail, thread)}
@@ -1522,8 +1525,6 @@ function PullRequestCodeTab({
     );
   };
 
-  // A host of reviews alone keeps versions of the whole change, where Git hosts list commits.
-  const hasVersions = sourceControlClients.get(detail.provider).hostsRepositories === false;
   const wholeChangeLabel = hasVersions ? gt`Latest version` : gt`All commits`;
   const scopeLabel = selectedCommit ? selectedCommit.messageHeadline : wholeChangeLabel;
   const reportedFileCount = selectedCommit ? selectedCommit.changedFiles : detail.changedFiles;

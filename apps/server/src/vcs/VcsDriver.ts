@@ -162,6 +162,12 @@ export interface VcsCheckpointOps {
   ) => Effect.Effect<void, VcsError>;
 }
 
+/** Runs `write`, or refuses it; it changes files somewhere below `workspaceRoot`. */
+export type VcsWorkspaceWrite = <A, E>(
+  workspaceRoot: string,
+  write: Effect.Effect<A, E>,
+) => Effect.Effect<A, E | ChangelistError>;
+
 /** Reads that GitManager and GitVcsDriver serve for Git, for a driver of another kind. */
 export interface VcsWorkspaceOps {
   readonly localStatus: (cwd: string) => Effect.Effect<VcsStatusLocalResult, VcsError>;
@@ -173,10 +179,10 @@ export interface VcsWorkspaceOps {
   ) => Effect.Effect<ReviewDiffFileContentsResult, VcsError>;
   readonly changelists: {
     readonly list: (input: ChangelistsInput) => Effect.Effect<ChangelistsResult, ChangelistError>;
-    /** `beforeWrite` runs once nothing but the write is left, and can still refuse it. */
     readonly run: (
       input: ChangelistRunInput,
-      beforeWrite: Effect.Effect<void, ChangelistError>,
+      /** Called once nothing but the write is left. */
+      write: VcsWorkspaceWrite,
     ) => Effect.Effect<ChangelistRunResult, ChangelistError>;
   };
 }

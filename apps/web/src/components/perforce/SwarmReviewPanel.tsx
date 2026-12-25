@@ -7,6 +7,7 @@ import {
   type AtomCommandResult,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
@@ -28,8 +29,10 @@ import { useOpenLink } from "~/browser/useOpenLink";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
 import { usePullRequestLinking } from "~/hooks/usePullRequestLinking";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useProjects, useQuietThreadShellSelector } from "~/state/entities";
 import { pullRequestEnvironment } from "~/state/pullRequests";
+import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { textDirection } from "~/textDirection";
 
@@ -45,7 +48,6 @@ import {
   type PullRequestFinding,
   pullRequestHandoffLabels,
   readableFailure,
-  resolvePullRequestReferenceHost,
   seenPullRequestHead,
 } from "../pullRequest/pullRequestDetail.logic";
 import { PullRequestDetailGhost } from "../pullRequest/PullRequestGhosts";
@@ -69,10 +71,7 @@ import {
   usePullRequestReviewStore,
 } from "../pullRequest/pullRequestReviewStore";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
-import {
-  internPullRequestReference,
-  usePullRequestDetail,
-} from "../pullRequest/usePullRequestDetail";
+import { usePullRequestDetail } from "../pullRequest/usePullRequestDetail";
 import { writeHandoffToComposer } from "../pullRequest/usePullRequestActions";
 import { RelativeTime } from "../RelativeTime";
 import { Alert, AlertAction, AlertDescription } from "../ui/alert";
@@ -85,11 +84,22 @@ import {
   openTaskCount,
   type SwarmConversation,
   swarmConversations,
+  swarmLinkTarget,
+  swarmReviewReference,
   swarmReviewState,
   swarmVotes,
 } from "./swarmReview.logic";
 
 const PullRequestCodeTab = lazy(() => import("../pullRequest/PullRequestCodeTab"));
+
+/** Reads a review again wherever it is shown next, not only when its answers are old. */
+export function refreshSwarmReview(environmentId: EnvironmentId, reference: PullRequestRef) {
+  const input = { ...reference };
+  const { detail, activity, diff } = pullRequestEnvironment;
+  appAtomRegistry.refresh(detail({ environmentId, input: { ...input, allowStale: false } }));
+  appAtomRegistry.refresh(activity({ environmentId, input }));
+  appAtomRegistry.refresh(diff({ environmentId, input }));
+}
 
 type RunWrite = (
   title: string | Msg,
@@ -115,12 +125,15 @@ function SwarmReviewComposer(props: {
     reportFailure: false,
   });
   const [isSending, setIsSending] = useState(false);
+  // A second press can come before the first one has disabled the buttons.
+  const sending = useRef(false);
   const { verdicts } = detail.viewerPermissions;
   const vote = swarmVotes(detail).get(detail.viewer?.toLowerCase() ?? "");
   const canSend = body.trim() !== "" || pendingComments.length > 0;
 
   const send = async (verdict: PullRequestReviewVerdict) => {
-    if (isSending || (verdict === "comment" && !canSend)) return;
+    if (sending.current || (verdict === "comment" && !canSend)) return;
+    sending.current = true;
     const store = usePullRequestReviewStore.getState();
     const comments = store.drafts[key] ?? [];
     setIsSending(true);
@@ -134,6 +147,7 @@ function SwarmReviewComposer(props: {
         comments,
       },
     });
+    sending.current = false;
     setIsSending(false);
     if (result._tag === "Failure") {
       toastManager.add({
@@ -460,16 +474,9 @@ export function SwarmReviewPanel(props: {
   const project = useProjects().find(
     (candidate) => candidate.id === projectId && candidate.environmentId === environmentId,
   );
-  const reference = internPullRequestReference(
-    resolvePullRequestReferenceHost(
-      {
-        projectId,
-        ...(props.host === undefined ? {} : { host: props.host }),
-        repository: "swarm/reviews",
-        number,
-      },
-      project?.repositoryIdentity,
-    ),
+  const reference = swarmReviewReference(
+    { projectId, number, host: props.host },
+    project?.repositoryIdentity,
   );
   const { detailQuery, activityQuery, activity, detail } = usePullRequestDetail(
     environmentId,
@@ -489,13 +496,15 @@ export function SwarmReviewPanel(props: {
   const invalidate = useAtomCommand(pullRequestEnvironment.invalidate, { reportFailure: false });
   const runAction = useAtomCommand(pullRequestEnvironment.runAction, { reportFailure: false });
   const linking = usePullRequestLinking(environmentId);
+  const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const [isLinking, setIsLinking] = useState(false);
   const url = detail?.url ?? null;
   const linkState = useQuietThreadShellSelector(
     threadRef.environmentId === environmentId ? threadRef : null,
     (shell) =>
-      shell === null || url === null
+      shell === null || url === null || !canOperateThread || linking.mode === "unsupported"
         ? "unavailable"
-        : linking.isLinked(shell, url)
+        : linking.isLinked(shell, url, swarmLinkTarget(url, number))
           ? "linked"
           : "unlinked",
   );
@@ -515,16 +524,30 @@ export function SwarmReviewPanel(props: {
     refreshDetail();
     refreshActivity();
   };
-  const refreshFromHost = async () => {
-    await invalidate({ environmentId, input: { reference } });
-    refresh();
-    setRefreshToken((token) => token + 1);
+  const [isReloading, setIsReloading] = useState(false);
+  /** Reads the review and its diff again, and takes what comes as the version on screen. */
+  const reload = async () => {
+    if (isReloading) return;
+    setIsReloading(true);
+    const result = await invalidate({ environmentId, input: { reference } });
+    setIsReloading(false);
+    if (result._tag === "Failure") {
+      toastManager.add({ type: "error", title: messages(msg("Could not refresh the review")) });
+      return;
+    }
+    if (filesOpened) setRefreshToken((token) => token + 1);
+    refreshSwarmReview(environmentId, reference);
+    setSeen({ key: String(number), sha: detail?.headSha });
   };
   useLiveRefresh(refresh, { key: `swarm-review:${environmentId}:${projectId}:${number}` });
 
+  const writing = useRef(false);
   const write: RunWrite = async (title, run) => {
+    if (writing.current) return false;
+    writing.current = true;
     setIsWriting(true);
     const result = await run();
+    writing.current = false;
     setIsWriting(false);
     if (result._tag === "Failure") {
       toastManager.add({
@@ -544,12 +567,22 @@ export function SwarmReviewPanel(props: {
     return detailQuery.error === null ? (
       <PullRequestDetailGhost {...(props.onBack ? { onBack: props.onBack } : {})} />
     ) : (
-      <PullRequestsUnavailableState
-        title={gt`Could not load the review`}
-        error={detailQuery.error}
-        refreshing={detailQuery.isPending}
-        onRetry={refresh}
-      />
+      <div className="flex h-full min-h-0 w-full flex-col bg-background">
+        {props.onBack ? (
+          <div className="flex h-11 shrink-0 items-center px-4">
+            <Button size="xs" variant="ghost" className="-ml-2" onClick={props.onBack}>
+              <ArrowLeftIcon aria-hidden />
+              <T>Back to the reviews</T>
+            </Button>
+          </div>
+        ) : null}
+        <PullRequestsUnavailableState
+          title={gt`Could not load the review`}
+          error={detailQuery.error}
+          refreshing={detailQuery.isPending}
+          onRetry={refresh}
+        />
+      </div>
     );
   }
 
@@ -570,7 +603,12 @@ export function SwarmReviewPanel(props: {
   const fix = (finding: PullRequestFinding) => {
     writeHandoffToComposer(
       props.composerDraftTarget,
-      buildFixFindingHandoff({ ...metadata, finding, inThisThread: true }),
+      buildFixFindingHandoff({
+        ...metadata,
+        provider: detail.provider,
+        finding,
+        inThisThread: true,
+      }),
     );
     added();
   };
@@ -596,8 +634,15 @@ export function SwarmReviewPanel(props: {
     added();
   };
   const changeLink = async (linked: boolean) => {
+    if (isLinking) return;
+    setIsLinking(true);
     try {
-      await linking.changeLink(threadRef, detail.url, linked);
+      await linking.changeLink(
+        threadRef,
+        detail.url,
+        linked,
+        swarmLinkTarget(detail.url, detail.number),
+      );
     } catch (error) {
       toastManager.add({
         type: "error",
@@ -607,9 +652,18 @@ export function SwarmReviewPanel(props: {
         description: readableFailure(error, messages(msg("Try again in a moment."))),
       });
     }
+    setIsLinking(false);
   };
   const showTab = (next: "overview" | "files") => {
-    if (next === "files") setFilesOpened(true);
+    if (next === "files" && !filesOpened) {
+      // The files come from the newest version, so that is the one on screen from here on. An
+      // earlier visit can have left the diff of the version before.
+      appAtomRegistry.refresh(
+        pullRequestEnvironment.diff({ environmentId, input: { ...reference } }),
+      );
+      setSeen({ key: String(number), sha: detail.headSha });
+      setFilesOpened(true);
+    }
     setTab(next);
   };
   const versionCount = Number(shownVersion?.slice(1));
@@ -639,7 +693,12 @@ export function SwarmReviewPanel(props: {
           </Badge>
           <span className="ml-auto flex items-center gap-1">
             {linkState === "unlinked" ? (
-              <Button size="xs" variant="outline" onClick={() => void changeLink(true)}>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={isLinking}
+                onClick={() => void changeLink(true)}
+              >
                 <T>Link to thread</T>
               </Button>
             ) : null}
@@ -656,11 +715,11 @@ export function SwarmReviewPanel(props: {
                   <ExternalLinkIcon aria-hidden />
                   <T>Open in Swarm</T>
                 </MenuItem>
-                <MenuItem onClick={() => void refreshFromHost()}>
+                <MenuItem disabled={isReloading} onClick={() => void reload()}>
                   <T>Refresh</T>
                 </MenuItem>
                 {linkState === "linked" ? (
-                  <MenuItem onClick={() => void changeLink(false)}>
+                  <MenuItem disabled={isLinking} onClick={() => void changeLink(false)}>
                     <T>Unlink from this thread</T>
                   </MenuItem>
                 ) : null}
@@ -752,11 +811,8 @@ export function SwarmReviewPanel(props: {
               <Button
                 size="xs"
                 variant="outline"
-                onClick={() =>
-                  void refreshFromHost().then(() =>
-                    setSeen({ key: String(number), sha: detail.headSha }),
-                  )
-                }
+                disabled={isReloading}
+                onClick={() => void reload()}
               >
                 <T>Load it</T>
               </Button>

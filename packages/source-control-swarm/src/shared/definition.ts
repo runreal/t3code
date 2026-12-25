@@ -74,7 +74,7 @@ export const definition = defineSourceControl({
     const url = parseUrl(reference);
     return url !== null && parseChangeRequestUrl(url) !== null;
   },
-  checkoutChangeRequestHost: () => null,
+  checkoutChangeRequestHost: (identity) => projectChangeRequestHost(identity, KIND),
   // Only the server writes such a remote, for a Perforce workspace whose server names its Swarm.
   recognizeRemote: ({ host, remoteUrl }) =>
     parseUrl(remoteUrl)?.pathname === `/${SWARM_REPOSITORY}`

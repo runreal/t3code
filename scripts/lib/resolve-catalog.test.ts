@@ -14,6 +14,8 @@ describe("resolveCatalogDependencies", () => {
           "@opencode/protocol>effect": "catalog:",
           "dbus-next>usocket": "-",
           lodash: "4.17.21",
+          "@rip4/p4": "file:../../vendor/rip4/p4.tgz",
+          "@rip4/swarm": "file:vendor/rip4/swarm.tgz",
         },
         catalog,
         "apps/desktop",
@@ -24,6 +26,8 @@ describe("resolveCatalogDependencies", () => {
         "@opencode/protocol>effect": "4.0.0-rc.115",
         "dbus-next>usocket": "-",
         lodash: "4.17.21",
+        "@rip4/p4": "file:vendor/rip4/p4.tgz",
+        "@rip4/swarm": "file:vendor/rip4/swarm.tgz",
       },
     );
   });

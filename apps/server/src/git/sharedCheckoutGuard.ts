@@ -56,6 +56,8 @@ const PROJECT_PROBE_CONCURRENCY = 4;
 export const assertCheckoutIdle = Effect.fn("sharedCheckoutGuard.assertCheckoutIdle")(function* (
   operation: string,
   cwd: string,
+  /** The root of a workspace that is not Git's: everything around and below it shares its files. */
+  workspaceRoot?: string,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
@@ -80,7 +82,9 @@ export const assertCheckoutIdle = Effect.fn("sharedCheckoutGuard.assertCheckoutI
   const realPaths = (targets: ReadonlyArray<string>) =>
     Effect.forEach(targets, realPath, { concurrency: PROJECT_PROBE_CONCURRENCY });
   // `git checkout` from a subdirectory moves the whole checkout; records may hold either spelling.
-  const root = yield* gitWorkflow.repositoryRoot(cwd).pipe(Effect.orElseSucceed(() => null));
+  const root =
+    workspaceRoot ??
+    (yield* gitWorkflow.repositoryRoot(cwd).pipe(Effect.orElseSucceed(() => null)));
   const rootPaths = root === null ? [] : [...new Set([root, yield* realPath(root)])];
   const checkoutPaths = [...new Set([cwd, yield* realPath(cwd), ...rootPaths])];
   // A thread in a task folder records its project folder, which sits beside or above each checkout.
@@ -110,6 +114,12 @@ export const assertCheckoutIdle = Effect.fn("sharedCheckoutGuard.assertCheckoutI
   const isInsideRoot = (folderPath: string) =>
     rootPaths.some((rootPath) => isStrictlyInside(folderPath, rootPath));
   const isInsideSameRepository = Effect.fnUntraced(function* (folderPath: string) {
+    if (workspaceRoot !== undefined) {
+      return (
+        isInsideRoot(folderPath) ||
+        rootPaths.some((rootPath) => isStrictlyInside(rootPath, folderPath))
+      );
+    }
     if (root === null || !isInsideRoot(folderPath)) return false;
     const folderRoot = yield* gitWorkflow
       .repositoryRoot(folderPath)

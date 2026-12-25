@@ -42,6 +42,16 @@ const setUp = (options: {
   } as unknown as SwarmClient;
   const connection = {
     client,
+    workspace: {
+      name: "ws",
+      root: "/ws",
+      run: (operation: string) =>
+        Effect.succeed(
+          operation === "describe"
+            ? { files: [{ depotFile: "//depot/a.txt", action: "edit", digest: shelfToken }] }
+            : [{ depotFile: "//depot/a.txt", clientFile: "//ws/a.txt", excluded: false }],
+        ),
+    },
     baseUrl: "https://swarm.example.com",
     host: "swarm.example.com",
     run: <A>(_: string, request: (client: SwarmClient, signal: AbortSignal) => Promise<A>) =>
@@ -79,7 +89,7 @@ const setUp = (options: {
         request(
           changelists,
           { cwd: "/ws", action, ...(confirm === undefined ? {} : { confirm }) },
-          Effect.void,
+          (_root, write) => write,
         ),
       ),
       Effect.provide(
@@ -165,6 +175,13 @@ it.live("uses the shelf of a changelist without open files", () =>
   Effect.gen(function* () {
     const action = { type: "requestReview", change: 8 } as const;
     const shelved = setUp({ fileCount: 0, hasShelf: true });
+    const stale = yield* shelved.confirmOf(action);
+    assert.deepEqual(stale.files, [{ path: "a.txt", action: "edit" }]);
+    shelved.editFile();
+    assert.include(
+      (yield* Effect.flip(shelved.run(action, stale.confirm))).message,
+      "changed since",
+    );
     const { confirm } = yield* shelved.confirmOf(action);
     yield* shelved.run(action, confirm);
     assert.deepEqual(shelved.log.slice(-1), ["create 8 {}"]);

@@ -58,7 +58,7 @@ In a thread of a Perforce project, open **Perforce** from the right panel's **+*
 
 Select files to act on only those. Anything that changes the server, or files on disk, first shows what it will do. If a file changes after that, T3 Code asks you to look again.
 
-While an agent works in the workspace, T3 Code does not revert, resolve, unshelve, sync or switch streams for you. Stop the agent or wait for it first. Switching streams also needs a workspace without open files.
+While an agent works in the workspace, T3 Code does not submit, revert, resolve, unshelve, sync or switch streams for you. This counts an agent in any folder of the workspace. Stop the agent or wait for it first. Switching streams also needs a workspace without open files.
 
 Agents can do the same. They read changelists and diffs and open files on their own, and can preview the rest. Only a thread with **Full access** can shelve, revert, submit or sync without you.
 
@@ -102,7 +102,7 @@ A changelist cannot be submitted while it has a shelf. Delete the shelf first, w
 1. An administrator sets the `P4.Swarm.URL` property on the Perforce server, as for P4V. The address must use HTTPS.
 2. On the machine that runs T3 Code, sign in with `p4 login -a`. Swarm runs on another machine, so it needs a ticket that works on every host.
 
-T3 Code reads the ticket that `p4 login` saved and sends it only to that Swarm server. If Swarm uses a private certificate authority, set `NODE_EXTRA_CA_CERTS` to its certificate before you start the server.
+T3 Code reads the ticket that `p4 login` saved and sends it only to that Swarm server. If only a P4CONFIG file in the project names the Perforce server, T3 Code looks for a ticket stored under exactly that address, since such a file can come from anyone. If Swarm then asks you to sign in although you did, name the server yourself with `p4 set P4PORT=<address>`. If Swarm uses a private certificate authority, set `NODE_EXTRA_CA_CERTS` to its certificate before you start the server.
 
 Good to know:
 

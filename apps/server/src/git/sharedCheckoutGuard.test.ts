@@ -578,6 +578,35 @@ describe("assertCheckoutIdle", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("finds threads anywhere in a workspace that is not Git's", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-shared-guard-p4-" }),
+      );
+      const workspace = path.join(root, "game");
+      const asked = path.join(workspace, "Source", "Game");
+      const engine = path.join(workspace, "Source", "Engine");
+      const other = path.join(root, "other");
+      for (const dir of [asked, engine, other]) yield* fs.makeDirectory(dir, { recursive: true });
+      const check = (worktreePath: string) =>
+        assertCheckoutIdle("WorkspaceChangelists.run", asked, workspace).pipe(
+          Effect.match({ onFailure: (error) => error.detail, onSuccess: () => "allowed" }),
+          Effect.provide(
+            guardLayer({
+              repositoryRoot: () => null,
+              threads: [thread("running", { worktreePath })],
+            }),
+          ),
+        );
+      for (const busy of [engine, workspace, root]) {
+        expect(yield* check(busy)).toContain("'running' is still working");
+      }
+      expect(yield* check(other)).toBe("allowed");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("refuses a switch while a thread works in a subfolder or symlink of the checkout", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

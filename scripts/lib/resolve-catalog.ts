@@ -14,6 +14,10 @@ class CatalogDependencyResolutionError extends Schema.TaggedError<CatalogDepende
   }
 }
 
+/** The repository folder of packed packages that no registry has. */
+export const VENDOR_FOLDER = "vendor";
+const VENDORED = /^file:(?:\.\.\/)*(vendor\/.+)$/u;
+
 export function resolveCatalogDependencies(
   dependencies: Record<string, string>,
   catalog: Record<string, string>,
@@ -21,6 +25,9 @@ export function resolveCatalogDependencies(
 ): Record<string, string> {
   return Object.fromEntries(
     Object.entries(dependencies).map(([name, spec]) => {
+      // Every manifest names these from its own folder; a staged app has them beside its manifest.
+      const vendored = typeof spec === "string" ? VENDORED.exec(spec) : null;
+      if (vendored !== null) return [name, `file:${vendored[1]}`];
       if (typeof spec !== "string" || !spec.startsWith("catalog:")) {
         return [name, spec];
       }

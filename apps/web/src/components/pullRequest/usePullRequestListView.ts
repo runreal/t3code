@@ -92,7 +92,12 @@ export function usePullRequestScope(
   const capabilityKnown = environments.some((environment) => environment.serverConfig !== null);
   const pullRequestsSupported = environmentIds.length > 0;
   const projects = allProjects.filter(
-    (project) => !project.isScratch && environmentIds.includes(project.environmentId),
+    (project) =>
+      !project.isScratch &&
+      environmentIds.includes(project.environmentId) &&
+      // Such a host's reviews have a place of their own.
+      sourceControlClients.find(project.repositoryIdentity?.provider ?? "")?.hostsRepositories !==
+        false,
   );
   const environmentLabels = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),

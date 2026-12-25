@@ -3007,6 +3007,7 @@ const make = Effect.gen(function* () {
     const scopeIdByPrefix = new Map<string, string>();
     const checkouts = new Map<string, Array<{ scopeId: string; removedWorktree: string | null }>>();
     const cleanedScopeIds = new Set<string>();
+    const perforceScopes = new Map<string, Set<string>>();
     for (const row of rows) {
       // Derive ownership from tombstones, never from absence in this database:
       // another T3 home can own refs in the same Git repository.
@@ -3049,12 +3050,17 @@ const make = Effect.gen(function* () {
         targets.set(key, owned);
         // A Perforce workspace's checkpoints are in a repository of the server's own.
         const perforce = yield* checkpointRepositoryPath(config.stateDir, cwd);
-        if (yield* fs.exists(perforce)) targets.set(perforce, owned);
+        if (yield* fs.exists(perforce)) {
+          targets.set(perforce, owned);
+          const scopes = perforceScopes.get(perforce) ?? new Set<string>();
+          if (row.scopeId !== null && cwd === row.cwd) scopes.add(row.scopeId);
+          perforceScopes.set(perforce, scopes);
+        }
       }
     }
     const repositories = new Map<
       string,
-      { cwd: string; prefixes: Set<string>; scopeIds: Set<string> }
+      { isPerforce?: boolean; cwd: string; prefixes: Set<string>; scopeIds: Set<string> }
     >();
     for (const [cwd, prefixes] of targets) {
       yield* Effect.gen(function* () {
@@ -3074,6 +3080,12 @@ const make = Effect.gen(function* () {
         };
         for (const prefix of prefixes) repository.prefixes.add(prefix);
         repositories.set(commonDir, repository);
+        const ownScopes = perforceScopes.get(cwd);
+        if (ownScopes !== undefined) {
+          repository.isPerforce = true;
+          for (const scopeId of ownScopes) repository.scopeIds.add(scopeId);
+          return;
+        }
         const scopes = checkouts.get(cwd);
         if (scopes === undefined) return;
         const root = yield* git.execute({
@@ -3094,7 +3106,7 @@ const make = Effect.gen(function* () {
         ),
       );
     }
-    for (const [commonDir, { cwd, prefixes, scopeIds }] of repositories) {
+    for (const [commonDir, { cwd, prefixes, scopeIds, isPerforce }] of repositories) {
       // Small sets of deleted scopes need not enumerate active threads' refs.
       // For large sets, retain the single broad query rather than spawning
       // multiple Git processes or building an unbounded command line.
@@ -3140,6 +3152,18 @@ const make = Effect.gen(function* () {
           yield* Effect.logInfo("storage cleanup removed checkpoint refs", {
             refCount: refs.length,
           });
+          // Nobody else collects this one once its threads are gone. What a capture writes now has
+          // no ref yet, so recent contents stay.
+          if (isPerforce) {
+            yield* git
+              .execute({
+                operation: "StorageCleanup.collectPerforceCheckpoints",
+                cwd,
+                args: ["gc", "--quiet", "--prune=1.hour.ago"],
+                timeoutMs: 120_000,
+              })
+              .pipe(Effect.ignoreCause({ log: true }));
+          }
         }
         // A cut-off listing can hide refs of any scope; the next sweep lists what is left.
         if (result.stdoutTruncated) return;

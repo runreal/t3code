@@ -1,4 +1,7 @@
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import { normalizeThreadPullRequestKey } from "@t3tools/client-runtime/thread-pull-requests";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import type {
   PullRequestComment,
   PullRequestDetailView,
@@ -7,11 +10,55 @@ import type {
 } from "@t3tools/contracts/pullRequest";
 import { msg, type Msg } from "gt-react";
 
+import { resolvePullRequestReferenceHost } from "../pullRequest/pullRequestDetail.logic";
+import { internPullRequestReference } from "../pullRequest/usePullRequestDetail";
+
 const SWARM = sourceControlClients.get("swarm");
 
 /** True for a panel tab that names a review on a Swarm server. */
-export const isSwarmReview = (target: { readonly repository: string }) =>
-  target.repository === SWARM.repositoryPathHint;
+export function isSwarmReview(target: {
+  readonly repository: string;
+  readonly host?: string | undefined;
+  readonly url?: string | undefined;
+}) {
+  if (target.repository !== SWARM.repositoryPathHint) return false;
+  // Another host can have a repository of that name; a Swarm server can have any address.
+  const kind =
+    sourceControlClients.parseChangeRequestUrl(target.url ?? "")?.definition.kind ??
+    (target.host === undefined
+      ? undefined
+      : sourceControlClients.recognizeRemote(`https://${target.host}`)?.kind);
+  return kind === undefined || kind === "unknown" || kind === SWARM.kind;
+}
+
+/** The same object wherever a review is shown, so that drafts and reads are shared. */
+export const swarmReviewReference = (
+  target: {
+    readonly projectId: ProjectId;
+    readonly number: number;
+    readonly host?: string | undefined;
+  },
+  identity: RepositoryIdentity | null | undefined,
+) =>
+  internPullRequestReference(
+    resolvePullRequestReferenceHost(
+      {
+        projectId: target.projectId,
+        ...(target.host === undefined ? {} : { host: target.host }),
+        repository: SWARM.repositoryPathHint,
+        number: target.number,
+      },
+      identity,
+    ),
+  );
+
+/** What a thread's link names a review by. */
+export const swarmLinkTarget = (url: string, number: number) =>
+  normalizeThreadPullRequestKey({
+    host: new URL(url).host,
+    repository: SWARM.repositoryPathHint,
+    number,
+  });
 
 export interface SwarmStatePresentation {
   readonly label: string | Msg;

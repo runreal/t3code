@@ -987,6 +987,10 @@ export const layer: Layer.Layer<
                     yield* FiberMap.remove(preparations, cwd);
                   }
                 }
+                // Refused before the snapshot below, which nothing would remove again.
+                if (!(yield* checkpointStore.isGitRepository(target.scope.cwd))) {
+                  return yield* Effect.fail("Only files in a Git repository can be restored.");
+                }
                 const excludePaths = nested.get(target.scope.id);
                 const folder = {
                   cwd: target.scope.cwd,

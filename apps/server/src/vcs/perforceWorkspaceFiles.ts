@@ -8,6 +8,7 @@ import type * as ContentDiffStore from "./contentDiffStore.ts";
 import * as PerforceConnections from "./PerforceConnections.ts";
 
 export const MAX_READ_FILE_BYTES = 1024 * 1024;
+export const isTooLarge = (size: number) => size > MAX_READ_FILE_BYTES;
 const PRINT_BATCH = 50;
 const CACHED_REVISIONS = 5_000;
 
@@ -22,7 +23,8 @@ export const isBinary = (type: string) => BINARY_TYPE.test(type);
 /** `//client/dir/a%40b.txt` as `dir/a@b.txt`; null for a path outside the workspace. */
 export function workspaceRelativePath(clientFile: string, client: string): string | null {
   const prefix = `//${client}/`;
-  if (!clientFile.startsWith(prefix)) return null;
+  // A server that ignores case answers with the workspace's name as it was created.
+  if (clientFile.slice(0, prefix.length).toLowerCase() !== prefix.toLowerCase()) return null;
   const encoded: Readonly<Record<string, string>> = { "23": "#", "25": "%", "2A": "*", "40": "@" };
   const relative = clientFile
     .slice(prefix.length)
@@ -36,6 +38,33 @@ export function workspaceRelativePath(clientFile: string, client: string): strin
 /** The reverse: `dir/a@b.txt` in the syntax commands take. */
 export const clientPath = (relative: string, client: string) =>
   `//${client}/${relative.replace(/[#%*@]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)}`;
+
+/** Perforce reads `...` in a name as "everything below", and has no way to escape it. */
+export const isNameable = (relative: string) => !relative.includes("...");
+
+// The session host takes 256 KiB for one command, and Windows 32,767 characters.
+const BATCH_FILES = 200;
+const BATCH_CHARACTERS = 24_000;
+/** Names in groups that fit one command each. */
+export function batches(names: ReadonlyArray<string>): ReadonlyArray<ReadonlyArray<string>> {
+  const groups: string[][] = [];
+  let size = 0;
+  for (const name of names) {
+    const last = groups.at(-1);
+    if (last === undefined || last.length >= BATCH_FILES || size + name.length > BATCH_CHARACTERS) {
+      groups.push([name]);
+      size = name.length + 1;
+    } else {
+      last.push(name);
+      size += name.length + 1;
+    }
+  }
+  return groups;
+}
+
+/** What to look a file up by, where the server can spell a name differently than the disk. */
+export const nameKey = (workspace: { readonly ignoresCase: boolean }, name: string) =>
+  workspace.ignoresCase ? name.toLowerCase() : name;
 
 export interface WorkspaceFile {
   /** Relative to the workspace root, `/`-separated. */
@@ -88,11 +117,14 @@ export function describeSynced(file: FileStat, workspace: OpenWorkspace): Worksp
 
 /** `fstat` names local files below the root as the workspace spells it. */
 export function localRelativePath(file: string, clientRoot: string) {
-  const isWindows = /^[a-z]:/i.test(clientRoot);
+  const isWindows = /^(?:[a-z]:|\\\\)/i.test(clientRoot);
   const slashed = (name: string) => (isWindows ? name.replaceAll("\\", "/") : name);
   const root = slashed(clientRoot).replace(/\/$/, "");
   const local = slashed(file);
-  return local.startsWith(`${root}/`) ? local.slice(root.length + 1) : null;
+  const spelled = (name: string) => (isWindows ? name.toLowerCase() : name);
+  return spelled(local.slice(0, root.length + 1)) === spelled(`${root}/`)
+    ? local.slice(root.length + 1)
+    : null;
 }
 
 export interface OpenWorkspace extends PerforceConnections.PerforceWorkspace {
@@ -136,7 +168,11 @@ export const makeReader = Effect.fn("perforceWorkspaceFiles.makeReader")(functio
   const path = yield* Path.Path;
   // Submitted revisions never change; least recently used first.
   const revisions = new Map<string, ContentDiffStore.ContentId>();
-  const remember = (key: string, id: ContentDiffStore.ContentId) => {
+  type Server = Pick<PerforceConnections.PerforceWorkspace, "server">;
+  // Two servers can both have a //depot/a.txt#1.
+  const revisionKey = ({ server }: Server, baseKey: string) => `${server ?? ""}\0${baseKey}`;
+  const remember = (from: Server, baseKey: string, id: ContentDiffStore.ContentId) => {
+    const key = revisionKey(from, baseKey);
     revisions.delete(key);
     revisions.set(key, id);
     if (revisions.size > CACHED_REVISIONS) revisions.delete(revisions.keys().next().value!);
@@ -165,7 +201,7 @@ export const makeReader = Effect.fn("perforceWorkspaceFiles.makeReader")(functio
       { concurrency: 16 },
     );
     const skipped = files.map(
-      (file, index) => file.isUnread || (locals[index]?.size ?? 0) > MAX_READ_FILE_BYTES,
+      (file, index) => file.isUnread || isTooLarge(locals[index]?.size ?? 0),
     );
     const known = files.map(({ known: earlier }, index) => {
       const local = locals[index];
@@ -182,7 +218,7 @@ export const makeReader = Effect.fn("perforceWorkspaceFiles.makeReader")(functio
     const missing = new Set<string>();
     files.forEach(({ baseKey }, index) => {
       if (baseKey === null || skipped[index]) return;
-      const id = revisions.get(baseKey);
+      const id = revisions.get(revisionKey(workspace, baseKey));
       if (id === undefined) missing.add(baseKey);
       else bases.set(baseKey, id);
     });
@@ -194,7 +230,7 @@ export const makeReader = Effect.fn("perforceWorkspaceFiles.makeReader")(functio
       printed.forEach((file, index) => {
         const key = `${file.depotFile}#${file.rev}`;
         bases.set(key, ids[index]!);
-        remember(key, ids[index]!);
+        remember(workspace, key, ids[index]!);
       });
     }
 
@@ -211,7 +247,7 @@ export const makeReader = Effect.fn("perforceWorkspaceFiles.makeReader")(functio
     );
     const isRead = (index: number) =>
       !skipped[index] && locals[index] !== null && known[index] === null;
-    const localIds = yield* store.addFiles(
+    const localIds = yield* store.addFilesIfPresent(
       files.flatMap((file, index) => (isRead(index) ? [path.join(workspace.root, file.path)] : [])),
     );
 

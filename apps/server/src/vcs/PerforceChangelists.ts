@@ -14,10 +14,10 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 import type * as PlatformError from "effect/PlatformError";
 
 import { collapseBinaryFormatPatches } from "./binaryFormatDiff.ts";
@@ -25,6 +25,7 @@ import type * as ContentDiffStore from "./contentDiffStore.ts";
 import type * as PerforceConnections from "./PerforceConnections.ts";
 import { findLooseFiles } from "./perforceLooseFiles.ts";
 import * as WorkspaceFiles from "./perforceWorkspaceFiles.ts";
+import { loadP4 } from "./rip4.ts";
 import type * as VcsDriver from "./VcsDriver.ts";
 
 const MAX_LISTED_FILES = 1_000;
@@ -33,7 +34,6 @@ const MAX_STREAMS = 500;
 const PATCH_MAX_BYTES = 60_000;
 const MAX_FOUND_FILES = 1_000;
 const FIND_TIME_MS = 60_000;
-const FILE_BATCH = 200;
 const PREVIEW_TIMEOUT = "5 minutes";
 // A sync or submit moves whole files, which can take as long as the network needs.
 const TRANSFER_TIMEOUT = "2 hours";
@@ -65,6 +65,9 @@ const RESOLVE_WARNINGS = {
   markers: ["Edit the files afterwards: both sides stay in them until you remove the markers."],
 } as const;
 
+/** Enough of an unfinished line to tell a marker from other text. */
+const LINE_START = 64;
+
 const countFiles = (count: number, rest: string) =>
   `${count} ${count === 1 ? "file" : "files"}${rest}`;
 
@@ -87,7 +90,7 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
   const path = yield* Path.Path;
   const digest = yield* Digest.Digest;
   const locks = yield* KeyedLock.make<string>();
-  const p4Module = Effect.promise(() => import("@rip4/p4"));
+  const p4Module = Effect.sync(loadP4);
 
   const toChangelistError = (operation: string, cwd: string) =>
     Effect.fnUntraced(function* (
@@ -138,8 +141,9 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
     const { records } = yield* workspace.run("resolve", (p4) => p4.run("resolve", ["-n", "-o"]));
     const files = new Map<string, { readonly isText: boolean; readonly basis: string }>();
     for (const record of records) {
-      const name = WorkspaceFiles.localRelativePath(record.clientFile ?? "", workspace.clientRoot);
-      if (name === null) continue;
+      const local = WorkspaceFiles.localRelativePath(record.clientFile ?? "", workspace.clientRoot);
+      if (local === null) continue;
+      const name = WorkspaceFiles.nameKey(workspace, local);
       const earlier = files.get(name);
       files.set(name, {
         // A move or a type change can need its own decision beside the content.
@@ -150,7 +154,11 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
         basis: `${earlier?.basis ?? ""} ${record.resolveType} ${record.fromFile}#${record.endFromRev}`,
       });
     }
-    return files;
+    return {
+      size: files.size,
+      get: (name: string) => files.get(WorkspaceFiles.nameKey(workspace, name)),
+      has: (name: string) => files.has(WorkspaceFiles.nameKey(workspace, name)),
+    };
   });
 
   const listed = ({ path: name, action }: OpenFile): ChangelistFile => ({ path: name, action });
@@ -280,6 +288,22 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
           })),
         );
     const change = (id: ChangelistId) => ["-c", p4s.changeArg(id)];
+    /** One command for each group of files that fits it, as a single result. */
+    const runOnFiles = Effect.fnUntraced(function* (
+      command: string,
+      args: ReadonlyArray<string>,
+      files: ReadonlyArray<string>,
+      timeout?: PerforceConnections.CommandTimeout,
+    ) {
+      const results = yield* Effect.forEach(WorkspaceFiles.batches(files), (group) =>
+        runCommand(command, [...args, ...group], timeout),
+      );
+      return {
+        records: results.flatMap(({ records }) => records),
+        info: results.flatMap(({ info }) => info),
+        warnings: results.flatMap(({ warnings }) => warnings),
+      };
+    });
     const recordPath = (record: Record<string, string>) => {
       const file = record.clientFile ?? "";
       return (
@@ -302,10 +326,8 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
     ) {
       const names = files.flatMap(({ depotFile }) => (depotFile === undefined ? [] : [depotFile]));
       const mapped = new Map<string, string>();
-      for (let at = 0; at < names.length; at += FILE_BATCH) {
-        for (const mapping of yield* workspace.run("where", (p4) =>
-          p4s.where(p4, names.slice(at, at + FILE_BATCH)),
-        )) {
+      for (const group of WorkspaceFiles.batches(names)) {
+        for (const mapping of yield* workspace.run("where", (p4) => p4s.where(p4, group))) {
           const name = WorkspaceFiles.workspaceRelativePath(mapping.clientFile, workspace.name);
           if (name !== null && !mapping.excluded) mapped.set(mapping.depotFile, name);
         }
@@ -354,14 +376,68 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
           ),
         { concurrency: 16 },
       );
-    const hasConflictMarkers = Effect.fnUntraced(
-      function* (file: string) {
-        if ((yield* fileSystem.stat(file)).size > WorkspaceFiles.MAX_READ_FILE_BYTES) return false;
-        const text = yield* fileSystem.readFileString(file);
-        return CONFLICT_START.test(text) && CONFLICT_END.test(text);
-      },
-      Effect.orElseSucceed(() => false),
-    );
+    /** Read in parts, as a text file can have any size. */
+    const hasConflictMarkers = Effect.fnUntraced(function* (name: string) {
+      const file = path.join(workspace.root, name);
+      let rest = "";
+      let hasStart = false;
+      let hasEnd = false;
+      const check = (lines: string) => {
+        hasStart ||= CONFLICT_START.test(lines);
+        hasEnd ||= CONFLICT_END.test(lines);
+      };
+      yield* fileSystem.stream(file).pipe(
+        Stream.runForEach((bytes) =>
+          Effect.sync(() => {
+            // The markers are ASCII, so without its zero bytes UTF-16 reads the same.
+            const text = Buffer.from(bytes).toString("latin1").replaceAll("\0", "");
+            const lines = rest + text;
+            const end = lines.lastIndexOf("\n") + 1;
+            check(
+              lines.slice(0, end).replace(/^(?:\u00ef\u00bb\u00bf|\u00ff\u00fe|\u00fe\u00ff)/, ""),
+            );
+            rest = lines.slice(end);
+            if (rest.length > LINE_START) rest = rest.slice(0, LINE_START);
+          }),
+        ),
+        Effect.catch((cause) =>
+          fileSystem.exists(file).pipe(
+            Effect.orElseSucceed(() => true),
+            // Perforce itself refuses a file that is gone.
+            Effect.flatMap((exists) =>
+              exists
+                ? new ChangelistError({
+                    operation: action.type,
+                    cwd,
+                    detail: `${name} could not be read to look for conflict markers.`,
+                    cause,
+                  })
+                : Effect.void,
+            ),
+          ),
+        ),
+      );
+      check(rest);
+      return hasStart && hasEnd;
+    });
+    /** Says where the files are after a step that followed `createWith` failed. */
+    const movedTo = (created: number) =>
+      Effect.catch((error: PerforceConnections.PerforceError | ChangelistError) =>
+        toChangelistError(
+          action.type,
+          cwd,
+        )(error).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ChangelistError({
+                operation: action.type,
+                cwd,
+                detail: `${cause.message}\nThe files are in changelist ${created} now.`,
+                cause,
+              }),
+          ),
+        ),
+      );
     const createWith = Effect.fnUntraced(function* (
       description: string,
       files: ReadonlyArray<OpenFile>,
@@ -369,10 +445,19 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
       const created = yield* workspace.run("change", (p4) =>
         p4.createChange(description, { excludeJobs: true }),
       );
-      const { warnings } =
-        files.length === 0
-          ? { warnings: [] }
-          : yield* runCommand("reopen", [...change(created), ...depotFiles(files)]);
+      const { warnings } = yield* runOnFiles("reopen", change(created), depotFiles(files)).pipe(
+        Effect.catch((error) =>
+          workspace
+            .run("change", (p4) => p4s.deleteChange(p4, created))
+            .pipe(
+              Effect.matchEffect({
+                onSuccess: () => Effect.fail(error),
+                // Perforce refuses that while some of the files are in it.
+                onFailure: () => Effect.fail(error).pipe(movedTo(created)),
+              }),
+            ),
+        ),
+      );
       return { change: created, warnings };
     });
     const unresolvedWarning = Effect.map(unresolvedFiles(workspace), ({ size }) =>
@@ -381,24 +466,41 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
 
     switch (action.type) {
       case "open": {
-        const names = [...new Set(action.files)].map((name) => name.replaceAll("\\", "/"));
-        const invalid = names.find(
+        const spelled = action.files.map((name) => name.replaceAll("\\", "/"));
+        const invalid = spelled.find(
           (name) =>
-            path.isAbsolute(name) || /[\0\r\n]/.test(name) || name.split("/").includes(".."),
+            path.isAbsolute(name) ||
+            /[\0\r\n]/.test(name) ||
+            name.split("/").includes("..") ||
+            !WorkspaceFiles.isNameable(name),
         );
+        const names = [
+          ...new Set(
+            spelled.map((name) =>
+              name
+                .split("/")
+                .filter((part) => part !== "" && part !== ".")
+                .join("/"),
+            ),
+          ),
+        ];
         if (invalid !== undefined) {
-          return yield* refuse(`${invalid} is not a path relative to the workspace root.`);
+          return yield* refuse(
+            WorkspaceFiles.isNameable(invalid)
+              ? `${invalid} is not a path relative to the workspace root.`
+              : `${invalid} has ... in its name, which Perforce reads as every file below.`,
+          );
         }
-        const open = new Set((yield* openFiles(workspace)).map((file) => file.path));
-        const closed = names.filter((name) => !open.has(name));
+        const key = (name: string) => WorkspaceFiles.nameKey(workspace, name);
+        const open = new Set((yield* openFiles(workspace)).map((file) => key(file.path)));
+        const closed = names.filter((name) => !open.has(key(name)));
         const synced = new Set<string>();
-        for (let at = 0; at < closed.length; at += FILE_BATCH) {
-          const batch = closed
-            .slice(at, at + FILE_BATCH)
-            .map((name) => WorkspaceFiles.clientPath(name, workspace.name));
-          for (const stat of yield* workspace.run("fstat", (p4) => p4.fstat(batch))) {
+        for (const batch of WorkspaceFiles.batches(
+          closed.map((name) => WorkspaceFiles.clientPath(name, workspace.name)),
+        )) {
+          for (const stat of yield* workspace.run("fstat", (p4) => p4.fstat([...batch]))) {
             const file = WorkspaceFiles.describeSynced(stat, workspace);
-            if (file !== null && file.baseKey !== null) synced.add(file.path);
+            if (file !== null && file.baseKey !== null) synced.add(key(file.path));
           }
         }
         const files = yield* Effect.forEach(
@@ -408,7 +510,7 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
               Effect.orElseSucceed(() => false),
               Effect.map((exists) => ({
                 path: name,
-                action: synced.has(name) ? (exists ? "edit" : "delete") : exists ? "add" : "",
+                action: synced.has(key(name)) ? (exists ? "edit" : "delete") : exists ? "add" : "",
               })),
             ),
           { concurrency: 16 },
@@ -435,12 +537,11 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
                     ? path.join(workspace.clientRoot, name)
                     : WorkspaceFiles.clientPath(name, workspace.name),
                 );
-              if (targets.length === 0) continue;
-              const done = yield* runCommand(kind, [
-                ...(kind === "add" ? ["-f"] : []),
-                ...change(action.change),
-                ...targets,
-              ]);
+              const done = yield* runOnFiles(
+                kind,
+                [...(kind === "add" ? ["-f"] : []), ...change(action.change)],
+                targets,
+              );
               warnings.push(...done.warnings);
             }
             return { warnings };
@@ -463,33 +564,23 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
               : `More than ${MAX_FOUND_FILES} files can be written to without being open. Add build output to P4IGNORE, or run p4 reconcile.`,
           );
         }
-        const open = new Set((yield* openFiles(workspace)).map((file) => file.path));
+        const key = (name: string) => WorkspaceFiles.nameKey(workspace, name);
+        const open = new Set((yield* openFiles(workspace)).map((file) => key(file.path)));
         const relative = (file: string) =>
           path.relative(workspace.root, file).split(path.sep).join("/");
-        const loose = found.map(relative).filter((name) => !open.has(name));
+        const loose = found.map(relative).filter((name) => !open.has(key(name)));
         // `reconcile` expands these even in the name of one file.
         const named = loose.filter((name) => p4s.scanTargetable(name));
         const reconcile = Effect.fnUntraced(function* (
           names: ReadonlyArray<string>,
           preview: boolean,
         ) {
-          const files: ChangelistFile[] = [];
-          const warnings: string[] = [];
-          for (let at = 0; at < names.length; at += FILE_BATCH) {
-            const done = yield* runCommand("reconcile", [
-              ...(preview ? ["-n"] : []),
-              "-f",
-              "-a",
-              "-e",
-              ...change(action.change),
-              ...names
-                .slice(at, at + FILE_BATCH)
-                .map((name) => path.join(workspace.clientRoot, name)),
-            ]);
-            files.push(...recorded(done.records));
-            warnings.push(...done.warnings);
-          }
-          return { files, warnings };
+          const { records, warnings } = yield* runOnFiles(
+            "reconcile",
+            [...(preview ? ["-n"] : []), "-f", "-a", "-e", ...change(action.change)],
+            names.map((name) => path.join(workspace.clientRoot, name)),
+          );
+          return { files: recorded(records), warnings };
         });
         const { files, warnings } = yield* reconcile(named, true);
         return {
@@ -531,7 +622,7 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
         return {
           action,
           files: files.map(listed),
-          execute: runCommand("reopen", [...change(action.change), ...depotFiles(files)]),
+          execute: runOnFiles("reopen", change(action.change), depotFiles(files)),
         } satisfies Plan;
       }
       case "delete":
@@ -547,13 +638,10 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
         } satisfies Plan;
       case "revert": {
         const selected = yield* select(action.change, action.files);
-        const args = [
-          ...(action.unchangedOnly ? ["-a"] : []),
-          ...change(action.change),
-          ...depotFiles(selected),
-        ];
+        const args = [...(action.unchangedOnly ? ["-a"] : []), ...change(action.change)];
+        const targets = depotFiles(selected);
         // Also lists the other half of a move, which goes with the one that was named.
-        const { records } = yield* runCommand("revert", ["-n", ...args]);
+        const { records } = yield* runOnFiles("revert", ["-n", ...args], targets);
         const opened = new Map(
           (yield* openFiles(workspace)).map((file) => [file.path, file.action]),
         );
@@ -568,7 +656,7 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
             ? ["Files open for add stay on disk."]
             : [],
           basis: yield* stamps(files),
-          execute: runCommand("revert", args, TRANSFER_TIMEOUT),
+          execute: runOnFiles("revert", args, targets, TRANSFER_TIMEOUT),
         } satisfies Plan;
       }
       case "resolve": {
@@ -601,9 +689,10 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
             ...(yield* stamps(files)),
           ],
           execute: Effect.gen(function* () {
-            const { warnings } = yield* runCommand(
+            const { warnings } = yield* runOnFiles(
               "resolve",
-              [RESOLVE_FLAGS[how], ...(id === null ? [] : change(id)), ...depotFiles(files)],
+              [RESOLVE_FLAGS[how], ...(id === null ? [] : change(id))],
+              depotFiles(files),
               TRANSFER_TIMEOUT,
             );
             const left = yield* unresolvedFiles(workspace);
@@ -645,16 +734,19 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
             ...(replaced === 0 ? [] : [`Replaces ${countFiles(replaced, " on the shelf now.")}`]),
             ...(kept === 0 ? [] : [countFiles(kept, " shelved earlier will stay on the shelf.")]),
           ],
+          basis: [...shelved.map((file) => file.digest ?? ""), ...(yield* stamps(files))],
           execute: Effect.gen(function* () {
             const target =
               id === "default"
                 ? yield* createWith(description!, files)
                 : { change: id, warnings: [] };
-            const done = yield* runCommand(
+            const shelve = runOnFiles(
               "shelve",
-              ["-f", ...change(target.change), ...depotFiles(files)],
+              ["-f", ...change(target.change)],
+              depotFiles(files),
               TRANSFER_TIMEOUT,
             );
+            const done = yield* id === "default" ? shelve.pipe(movedTo(target.change)) : shelve;
             return {
               change: target.change,
               warnings: [...target.warnings, ...done.warnings],
@@ -673,8 +765,9 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
         );
         const files = yield* fromDepot(shelf.files);
         if (files.length === 0) return yield* refuse(`Changelist ${action.change} has no shelf.`);
-        const open = new Set((yield* openFiles(workspace)).map((file) => file.path));
-        const overlapping = files.filter((file) => open.has(file.path));
+        const key = (name: string) => WorkspaceFiles.nameKey(workspace, name);
+        const open = new Set((yield* openFiles(workspace)).map((file) => key(file.path)));
+        const overlapping = files.filter((file) => open.has(key(file.path)));
         return {
           action,
           files,
@@ -684,7 +777,7 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
               ? []
               : [countFiles(overlapping.length, " open here already, to resolve afterwards.")]),
           ],
-          basis: [...shelf.files.map((file) => file.digest ?? ""), ...(yield* stamps(overlapping))],
+          basis: [...shelf.files.map((file) => file.digest ?? ""), ...(yield* stamps(files))],
           execute: Effect.gen(function* () {
             const done = yield* runCommand("unshelve", args, TRANSFER_TIMEOUT);
             return { warnings: [...done.warnings, ...(yield* unresolvedWarning)] };
@@ -753,7 +846,7 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
           files.filter(
             (file) => !WorkspaceFiles.isDelete(file.action) && !WorkspaceFiles.isBinary(file.type),
           ),
-          (file) => hasConflictMarkers(path.join(workspace.root, file.path)),
+          (file) => hasConflictMarkers(file.path),
           { concurrency: 16 },
         );
         if (marked.length > 0) {
@@ -775,11 +868,8 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
               yield* workspace.run("change", (p4) => p4s.editChange(p4, id, description));
             }
             // The workspace's own SubmitOptions decide about files without changes.
-            const submitted = yield* workspace.run(
-              "submit",
-              (p4: P4) => p4.submit(target),
-              TRANSFER_TIMEOUT,
-            );
+            const submit = workspace.run("submit", (p4: P4) => p4.submit(target), TRANSFER_TIMEOUT);
+            const submitted = yield* id === "default" ? submit.pipe(movedTo(target)) : submit;
             return { change: submitted };
           }),
         } satisfies Plan;
@@ -796,9 +886,16 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
         const preview = yield* runCommand("sync", ["-n", target], PREVIEW_TIMEOUT);
         const { Options: options } = yield* workspace.run("client", (p4) => p4.clientSpec());
         const conflicts = preview.info.filter((line) => /- must resolve /.test(line)).length;
+        const files = recorded(preview.records);
+        const clobbers = options.includes("clobber");
         return {
           action: { type: "sync", toChange: newest },
-          files: recorded(preview.records),
+          files,
+          basis: [
+            String(conflicts),
+            // Otherwise Perforce itself refuses to replace a file that can be written to.
+            ...(clobbers ? ["clobber", ...(yield* stamps(files))] : []),
+          ],
           warnings: [
             ...preview.warnings,
             ...(conflicts === 0
@@ -806,7 +903,7 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
               : [
                   countFiles(conflicts, " open here with a newer revision, to resolve afterwards."),
                 ]),
-            ...(options.includes("clobber")
+            ...(clobbers
               ? ["This workspace lets a sync overwrite files that were changed without being open."]
               : []),
           ],
@@ -832,14 +929,38 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
             ),
           );
         }
+        const { Options: options } = yield* workspace.run("client", (p4) => p4.clientSpec());
+        const clobbers = options.includes("clobber");
         return {
           action,
           files: [],
-          warnings: [`Syncs the whole workspace from ${workspace.stream} to ${action.stream}.`],
-          basis: [workspace.stream],
+          warnings: [
+            `Syncs the whole workspace from ${workspace.stream} to ${action.stream}.`,
+            ...(clobbers
+              ? ["This workspace lets a sync overwrite files that were changed without being open."]
+              : []),
+          ],
+          basis: [workspace.stream, String(clobbers)],
           execute: Effect.gen(function* () {
             yield* workspace.run("client", (p4) => p4s.switchStream(p4, action.stream));
-            const { warnings } = yield* runCommand("sync", [], TRANSFER_TIMEOUT);
+            const { warnings } = yield* runCommand("sync", [], TRANSFER_TIMEOUT).pipe(
+              Effect.catch((error) =>
+                toChangelistError(
+                  action.type,
+                  cwd,
+                )(error).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ChangelistError({
+                        operation: action.type,
+                        cwd,
+                        detail: `${cause.message}\nThe workspace follows ${action.stream} now, but not all of its files are here. Get latest to continue.`,
+                        cause,
+                      }),
+                  ),
+                ),
+              ),
+            );
             return { warnings };
           }),
         } satisfies Plan;
@@ -857,7 +978,7 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
   });
 
   const run: VcsDriver.VcsWorkspaceOps["changelists"]["run"] = Effect.fn("PerforceChangelists.run")(
-    function* (input: ChangelistRunInput, beforeWrite) {
+    function* (input: ChangelistRunInput, write) {
       const workspace = yield* openWorkspace(input.cwd);
       return yield* locks.withLock(
         workspace.name,
@@ -886,11 +1007,7 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
               });
             }
           }
-          yield* beforeWrite;
-          const { warnings = [], change } = yield* input.action.type === "sync"
-            ? planned.execute
-            : // A client that goes away must not stop a submit or shelve half way.
-              Effect.flatMap(Effect.forkDetach(planned.execute), Fiber.join);
+          const { warnings = [], change } = yield* write(workspace.root, planned.execute);
           return {
             _tag: "Done" as const,
             ...outcome,

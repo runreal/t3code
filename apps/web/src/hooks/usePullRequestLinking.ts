@@ -1,6 +1,9 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import type {
+  ThreadPullRequestKey,
+  ThreadPullRequestLink,
+} from "@t3tools/contracts/threadPullRequest";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -41,12 +44,14 @@ export function usePullRequestLinking(environmentId: EnvironmentId | null | unde
   const unlink = useAtomCommand(threadEnvironment.unlinkPullRequest, { reportFailure: false });
   const canLink = (url: string) =>
     mode !== "unsupported" && sourceControlClients.parseChangeRequestUrl(url) !== null;
+  /** `target` names what `url` is where its address alone does not, such as a Swarm review. */
   const isLinked = (
     thread: { readonly pullRequests?: readonly ThreadPullRequestLink[] } | null,
     url: string,
+    target?: ThreadPullRequestKey,
   ) => {
     if (thread === null || mode === "unsupported") return false;
-    const parsed = sourceControlClients.parseChangeRequestUrl(url)?.link;
+    const parsed = target ?? sourceControlClients.parseChangeRequestUrl(url)?.link;
     return (
       parsed !== undefined &&
       visibleThreadPullRequests(thread.pullRequests ?? []).some((entry) =>
@@ -54,12 +59,17 @@ export function usePullRequestLinking(environmentId: EnvironmentId | null | unde
       )
     );
   };
-  const changeLink = async (threadRef: ScopedThreadRef, url: string, linked: boolean) => {
-    const parsed = sourceControlClients.parseChangeRequestUrl(url)?.link;
+  const changeLink = async (
+    threadRef: ScopedThreadRef,
+    url: string,
+    linked: boolean,
+    target?: ThreadPullRequestKey,
+  ) => {
+    const parsed = target ?? sourceControlClients.parseChangeRequestUrl(url)?.link;
     if (
       parsed === undefined ||
       threadRef.environmentId !== environmentId ||
-      (linked && !canLink(url))
+      (linked && (target === undefined ? !canLink(url) : mode === "unsupported"))
     )
       throw new Error(m(msg("The pull request is not available in this environment.")));
     const mutation = planThreadPullRequestMutation({

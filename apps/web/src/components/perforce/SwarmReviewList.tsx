@@ -144,6 +144,8 @@ export function SwarmReviewList(props: {
   useLiveRefresh(query.refresh, {
     enabled: hasSwarm,
     key: `swarm-reviews:${environmentId}:${projectId}`,
+    // Coming back from a review that was requested or voted on.
+    refreshOnShow: true,
   });
 
   if (!hasSwarm) {

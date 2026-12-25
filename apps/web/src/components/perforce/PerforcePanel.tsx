@@ -1,3 +1,4 @@
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { getMessages, msg, T, useGT } from "gt-react";
@@ -8,13 +9,15 @@ import { type RightPanelSurface, useRightPanelStore } from "~/rightPanelStore";
 
 import { useProjects, useQuietThreadShellSelector } from "~/state/entities";
 import { pullRequestEnvironment } from "~/state/pullRequests";
+import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { ChangelistsView, type RequestedReview } from "./ChangelistsView";
 import { SwarmReviewList } from "./SwarmReviewList";
-import { SwarmReviewPanel } from "./SwarmReviewPanel";
+import { swarmLinkTarget, swarmReviewReference } from "./swarmReview.logic";
+import { refreshSwarmReview, SwarmReviewPanel } from "./SwarmReviewPanel";
 
 /** The changelists of a thread's Perforce workspace, and the reviews of its server's Swarm. */
 export function PerforcePanel(props: {
@@ -29,13 +32,14 @@ export function PerforcePanel(props: {
   const { environmentId, threadRef, projectId, cwd, surface } = props;
   const gt = useGT();
   const show = useRightPanelStore((state) => state.showPerforce);
-  const hasSwarm = useProjects().some(
-    (project) =>
-      project.id === projectId &&
-      project.environmentId === environmentId &&
-      project.repositoryIdentity?.provider === "swarm",
-  );
+  const identity = useProjects().find(
+    (project) => project.id === projectId && project.environmentId === environmentId,
+  )?.repositoryIdentity;
+  const hasSwarm = identity?.provider === "swarm";
   const linking = usePullRequestLinking(environmentId);
+  const canLink =
+    useEnvironmentScope(environmentId, AuthOrchestrationOperateScope) &&
+    linking.mode !== "unsupported";
   const threadShell = useQuietThreadShellSelector(threadRef, (shell) => shell);
   const invalidate = useAtomCommand(pullRequestEnvironment.invalidate, { reportFailure: false });
   const openRequested = async (review: RequestedReview, warnings: ReadonlyArray<string>) => {
@@ -47,12 +51,19 @@ export function PerforcePanel(props: {
         : messages(msg`Updated review ${{ number: review.number }}`),
       ...(warnings.length === 0 ? {} : { description: warnings.join("\n") }),
     });
-    // The review can have been read before it had this version.
+    // The review can have been read before it had this version, here and on the server.
     await invalidate({ environmentId, input: {} });
+    const reference =
+      projectId === null
+        ? null
+        : swarmReviewReference({ projectId, number: review.number }, identity);
+    if (reference !== null) refreshSwarmReview(environmentId, reference);
     show(threadRef, { view: "reviews", review: review.number });
     // A new thread has nothing to link to yet; the review offers it once there is.
-    if (threadShell === null || linking.isLinked(threadShell, review.url)) return;
-    await linking.changeLink(threadRef, review.url, true).catch(() =>
+    if (threadShell === null || !canLink) return;
+    const target = swarmLinkTarget(review.url, review.number);
+    if (linking.isLinked(threadShell, review.url, target)) return;
+    await linking.changeLink(threadRef, review.url, true, target).catch(() =>
       toastManager.add({
         type: "error",
         title: messages(msg("Could not link the review")),
