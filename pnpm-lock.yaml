@@ -344,6 +344,7 @@ overrides:
   alchemy: 2.0.0-beta.88
   '@rip4/p4': file:vendor/rip4/rip4-p4-0.0.2.tgz
   '@rip4/p4-native': file:vendor/rip4/rip4-p4-native-0.0.2.tgz
+  '@rip4/swarm': file:vendor/rip4/rip4-swarm-0.0.2.tgz
   expo-audio: 58.0.12
   expo-camera: 58.0.14
   expo-image-manipulator: 58.0.16
@@ -1177,6 +1178,9 @@ importers:
       '@rip4/p4-native':
         specifier: file:../../vendor/rip4/rip4-p4-native-0.0.2.tgz
         version: file:vendor/rip4/rip4-p4-native-0.0.2.tgz
+      '@rip4/swarm':
+        specifier: file:../../vendor/rip4/rip4-swarm-0.0.2.tgz
+        version: file:vendor/rip4/rip4-swarm-0.0.2.tgz
       '@t3tools/issue-tracker-jira':
         specifier: workspace:*
         version: link:../../packages/issue-tracker-jira
@@ -1243,6 +1247,9 @@ importers:
       '@t3tools/source-control-gitlab':
         specifier: workspace:*
         version: link:../../packages/source-control-gitlab
+      '@t3tools/source-control-swarm':
+        specifier: workspace:*
+        version: link:../../packages/source-control-swarm
       '@t3tools/source-control-tanstack-source':
         specifier: workspace:*
         version: link:../../packages/source-control-tanstack-source
@@ -2853,6 +2860,9 @@ importers:
       '@t3tools/source-control-gitlab':
         specifier: workspace:*
         version: link:../source-control-gitlab
+      '@t3tools/source-control-swarm':
+        specifier: workspace:*
+        version: link:../source-control-swarm
       '@t3tools/source-control-tanstack-source':
         specifier: workspace:*
         version: link:../source-control-tanstack-source
@@ -2986,6 +2996,28 @@ importers:
       '@t3tools/source-control-testing':
         specifier: workspace:*
         version: link:../source-control-testing
+      '@types/node':
+        specifier: 24.12.4
+        version: 24.12.4
+      vite-plus:
+        specifier: 1.9.0
+        version: 1.9.0(@astrojs/compiler-rs@0.5.1)(@types/node@24.12.4)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(@volar/typescript@2.4.28(typescript@6.0.3))(esbuild@0.28.2)(jiti@2.7.0)(jsdom@30.1.0(@noble/hashes@1.8.0))(playwright@1.64.1)(terser@5.48.0)(typescript@6.0.3)(yaml@2.9.0)
+
+  packages/source-control-swarm:
+    dependencies:
+      '@t3tools/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@t3tools/shared':
+        specifier: workspace:*
+        version: link:../shared
+      '@t3tools/source-control-core':
+        specifier: workspace:*
+        version: link:../source-control-core
+    devDependencies:
+      '@effect/vitest':
+        specifier: 4.2.0
+        version: 4.2.0(patch_hash=ad2db0b4df808cf52800fb8320afbf7b7a008b16c9c5e3d19c97c489581b20c0)(@astrojs/compiler-rs@0.5.1)(@types/node@24.12.4)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(@volar/typescript@2.4.28(typescript@6.0.3))(effect@4.2.0(patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea))(esbuild@0.28.2)(jiti@2.7.0)(jsdom@30.1.0(@noble/hashes@1.8.0))(playwright@1.64.1)(terser@5.48.0)(typescript@6.0.3)(yaml@2.9.0)
       '@types/node':
         specifier: 24.12.4
         version: 24.12.4
@@ -7802,7 +7834,12 @@ packages:
     engines: {node: '>=24'}
 
   '@rip4/p4@file:vendor/rip4/rip4-p4-0.0.2.tgz':
-    resolution: {integrity: sha512-rca2QOUm8OznaPSi1rU6TuIq2xvj06fEl4EhOCzbmGRV4YmlurK0YuPPaSCf8roQ9XyhKvsZZl33dZ6kMDgDOw==, tarball: file:vendor/rip4/rip4-p4-0.0.2.tgz}
+    resolution: {integrity: sha512-xWcaCwX2gHXZR7MNujTimGbN25DenKMite/N7FqlbUbuTzHR6Ir9cU2yeMZ3caX5idmM9qc268FMZk+fwgDWPA==, tarball: file:vendor/rip4/rip4-p4-0.0.2.tgz}
+    version: 0.0.2
+    engines: {node: '>=24'}
+
+  '@rip4/swarm@file:vendor/rip4/rip4-swarm-0.0.2.tgz':
+    resolution: {integrity: sha512-e6a8XS6VnFNjnwbgDMlTfNelb4S3b8HS2CRQxTILj0FjyI+4LBRM0DVmi7uIQjJDVNDdxLRPoXIeq7rVzff8aw==, tarball: file:vendor/rip4/rip4-swarm-0.0.2.tgz}
     version: 0.0.2
     engines: {node: '>=24'}
 
@@ -20383,6 +20420,8 @@ snapshots:
       ffi-rs: 1.3.7
 
   '@rip4/p4@file:vendor/rip4/rip4-p4-0.0.2.tgz': {}
+
+  '@rip4/swarm@file:vendor/rip4/rip4-swarm-0.0.2.tgz': {}
 
   '@rolldown/binding-android-arm-eabi@1.2.16':
     optional: true

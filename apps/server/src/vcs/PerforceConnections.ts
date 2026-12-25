@@ -5,6 +5,7 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Predicate from "effect/Predicate";
 import * as RcMap from "effect/RcMap";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -43,6 +44,9 @@ export interface PerforceWorkspace {
   readonly root: string;
   readonly stream: string | null;
   readonly server: string | null;
+  readonly user: string;
+  /** The ticket `p4 login` saved for this server and user, for services that sign in with it. */
+  readonly ticket: () => Promise<string | undefined>;
   /** Runs one operation of `@rip4/p4`; interrupting the effect cancels the command. */
   readonly run: <A>(
     operation: string,
@@ -144,7 +148,7 @@ const makeTransports = Effect.gen(function* () {
   });
 });
 
-export const layerTransports = Layer.effect(PerforceTransports, makeTransports);
+const layerTransports = Layer.effect(PerforceTransports, makeTransports);
 
 /** @public */
 export const make = Effect.gen(function* () {
@@ -193,6 +197,15 @@ export const make = Effect.gen(function* () {
       root: info.clientRoot,
       stream: info.clientStream ?? null,
       server: settings.port ?? null,
+      user: info.userName,
+      ticket: async () =>
+        settings.env?.P4TICKETS === undefined
+          ? undefined
+          : p4Module.storedTicket({
+              ticketsFile: settings.env.P4TICKETS,
+              addresses: [info.serverAddress, settings.port].filter(Predicate.isNotUndefined),
+              user: info.userName,
+            }),
       run,
     };
   });
@@ -201,3 +214,6 @@ export const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(PerforceConnections, make);
+
+/** One value, so that everything built from it shares the server sessions. */
+export const layerLive = layer.pipe(Layer.provide(layerTransports));

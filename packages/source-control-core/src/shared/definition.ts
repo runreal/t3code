@@ -313,6 +313,8 @@ export interface SourceControlDefinition {
   readonly searchKeywords?: ReadonlyArray<string>;
   readonly credentials?: SourceControlHostCredentials;
   readonly changeRequest: ChangeRequestTerminology;
+  /** False for a host of reviews alone, which no repository is cloned from or published to. */
+  readonly hostsRepositories?: false;
   readonly repositoryPathHint: string;
   readonly publicHost: string | null;
   readonly publishDescription: string;

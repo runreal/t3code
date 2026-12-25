@@ -2,7 +2,7 @@
 
 > Experimental, and off by default.
 
-T3 Code can show the files you have open in a Perforce workspace, with their diffs, what each turn of a thread changed, and your pending changelists.
+T3 Code can show the files you have open in a Perforce workspace, with their diffs, what each turn of a thread changed, your pending changelists, and Swarm reviews.
 
 ## Turn it on
 
@@ -70,10 +70,38 @@ When **Get latest** or unshelving brings a newer version of a file you have open
 
 A changelist with conflict markers in it cannot be submitted.
 
+## Swarm reviews
+
+If your Perforce server names a Swarm server, its reviews appear in **Pull requests** like those of any other host. You can:
+
+- read a review's description, comments, votes, test status and diff, and the diff of each earlier version
+- comment on the review or on a line, reply, and mark tasks as addressed
+- vote up with **Approve** or down with **Request changes**, on reviews that are not your own
+- add reviewers, and archive or reopen a review
+- link a review to a thread, which then shows its state
+
+Agents can do the same with T3 Code's pull request tools.
+
+To set it up:
+
+1. An administrator sets the `P4.Swarm.URL` property on the Perforce server, as for P4V. The address must use HTTPS.
+2. On the machine that runs T3 Code, sign in with `p4 login -a`. Swarm runs on another machine, so it needs a ticket that works on every host.
+
+T3 Code reads the ticket that `p4 login` saved and sends it only to that Swarm server. If Swarm uses a private certificate authority, set `NODE_EXTRA_CA_CERTS` to its certificate before you start the server.
+
+Good to know:
+
+- The list holds every review you can see on that Swarm server, not only those of the project's stream.
+- Approving is a vote. Moving a review to the state **Approved**, and submitting it, is done in Swarm.
+- An approved review stays open until its files are submitted.
+- To work on a review's files, unshelve them. **Fix in a thread** tells the agent to do that in your workspace.
+- Swarm 2026.4 is required.
+
 ## Not available yet
+
+- Requesting a Swarm review of a changelist from T3 Code: do that in Swarm or P4V
 
 - Rewinding files to an earlier turn. T3 Code only does that in a thread's own worktree, so **Edit from here** rewinds the conversation and keeps your files.
 - Comparing both sides of a conflict next to each other: use P4V for that
-- Perforce Swarm reviews
 - A separate workspace for each thread: threads in one project share its files
 - The mobile apps, which show a Perforce project as a plain folder

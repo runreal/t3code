@@ -227,5 +227,5 @@ const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(VcsDriverRegistry, make).pipe(
   Layer.provide(VcsProjectConfig.layer),
-  Layer.provide(PerforceConnections.layer.pipe(Layer.provide(PerforceConnections.layerTransports))),
+  Layer.provide(PerforceConnections.layerLive),
 );

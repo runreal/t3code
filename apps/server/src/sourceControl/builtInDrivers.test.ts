@@ -14,15 +14,22 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import * as BuiltInDrivers from "./builtInDrivers.ts";
 import { sourceControlDefinitions } from "./sourceControlDefinitions.ts";
+import * as SwarmConnections from "./swarm/SwarmConnections.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 
 const kind = SourceControlProviderKind.make;
-const layerTest = Layer.mergeAll(
-  NodeServices.layer,
-  FetchHttpClient.layer,
-  NodeCrypto.layer,
-  TestSourceControlHost.layer(),
-  SourceControlRateLimit.layer,
-  FeatureFlags.layerTest(),
+const layerTest = SwarmConnections.layer.pipe(
+  Layer.provideMerge(VcsProcess.layer),
+  Layer.provideMerge(
+    Layer.mergeAll(
+      NodeServices.layer,
+      FetchHttpClient.layer,
+      NodeCrypto.layer,
+      TestSourceControlHost.layer(),
+      SourceControlRateLimit.layer,
+      FeatureFlags.layerTest({ perforce: true }),
+    ),
+  ),
 );
 
 function setup() {

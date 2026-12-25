@@ -108,6 +108,29 @@ function hasKnownForge(host: string, project: OrchestrationProjectShell | undefi
   return projectHost.kind !== "unknown" && projectHost.host?.toLowerCase() === host;
 }
 
+/** A change request below the project's own web address, on a server whose name says nothing. */
+function ownChangeRequest(
+  input: string,
+  project: OrchestrationProjectShell | undefined,
+): ResolvedTarget | null {
+  const identity = project?.repositoryIdentity;
+  const { host, kind } = projectHostAndProvider(project);
+  if (!identity?.webUrl || host === null || kind === null) return null;
+  const route = input.startsWith(`${identity.webUrl}/`)
+    ? input.slice(identity.webUrl.length + 1)
+    : "";
+  const number = Number(/^(\d+)(?:[/?#]|$)/u.exec(route)?.[1]);
+  const repository = sourceControlDefinitions.repositorySelector(identity);
+  if (!Number.isSafeInteger(number) || number < 1 || repository === null) return null;
+  const url = sourceControlDefinitions
+    .get(kind)
+    .changeRequestUrl({ host, repository, number, webUrl: identity.webUrl });
+  // Other hosts put a word before the number, so theirs never match.
+  return url === `${identity.webUrl}/${number}`
+    ? { ...normalizeThreadPullRequestKey({ host, repository, number }), url }
+    : null;
+}
+
 export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(function* (
   input: PullRequestTarget,
   project: OrchestrationProjectShell | undefined,
@@ -115,6 +138,8 @@ export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(func
   if (input.url !== undefined) {
     const parsed = sourceControlDefinitions.parseChangeRequestUrl(input.url)?.link;
     if (parsed === undefined) {
+      const own = ownChangeRequest(input.url, project);
+      if (own !== null) return own;
       const url = URL.parse(input.url);
       if (
         url === null ||

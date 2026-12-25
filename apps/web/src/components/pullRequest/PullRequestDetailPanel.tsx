@@ -547,6 +547,7 @@ export function PullRequestDetailPanel({
   } = usePullRequestDetail(environmentId, reference, matchingListEntry, { loadActivity });
   const codeTabAvailable = detail === null || detail.capabilities.diff;
   const hostClient = sourceControlClients.get(detail?.provider);
+  const hasBranches = hostClient.hostsRepositories !== false;
   const artifactsUrl = detail?.capabilities.artifacts
     ? hostClient.changeRequestArtifactsUrl?.(detail.url)
     : null;
@@ -1111,7 +1112,8 @@ export function PullRequestDetailPanel({
 
   const attachTarget = composerDraftTarget ?? null;
   const canPrepareWorktree = prepareThread.isAllowed && canOperateThread;
-  const canFixFindings = attachTarget !== null || canPrepareWorktree;
+  const canFixFindings =
+    attachTarget !== null || (hasBranches ? canPrepareWorktree : canOperateThread);
   const handoffLabels = pullRequestHandoffLabels(attachTarget !== null, resolve);
   const guideWriter = useReviewGuideWriter({
     environmentId,
@@ -1240,6 +1242,33 @@ export function PullRequestDetailPanel({
     }
     if (checkoutRoot === null) {
       releaseClaim();
+      return;
+    }
+    // Such a review has no branch to check out: the agent works in the project's own folder.
+    if (!hasBranches) {
+      if (task === null || !canOperateThread) {
+        releaseClaim();
+        return;
+      }
+      if (!preclaimed) setHandoff(kind);
+      const opened = await openThreadWithTask(
+        scopeProjectRef(actingEnvironmentId, acting?.projectId ?? handoffSummary.projectId),
+        task,
+      );
+      setHandoff(null);
+      toastManager.add(
+        opened === null
+          ? {
+              type: "error",
+              title: resolve(msg("Could not open a thread")),
+              description: resolve(msg("Try again from the project, or open a thread first.")),
+            }
+          : {
+              type: "success",
+              title: resolve(msg("Added to the composer")),
+              description: resolve(msg("The task is in the composer. Read it over, then send.")),
+            },
+      );
       return;
     }
     if (
@@ -1732,7 +1761,7 @@ export function PullRequestDetailPanel({
   const approvalAdvisory = detail?.viewerPermissions.approvalAdvisory === true;
 
   const checkoutControl =
-    context === "page" ? (
+    context === "page" && hasBranches ? (
       <PullRequestCheckoutMenu
         term={changeRequestTermKind(terminology)}
         handoff={handoff}

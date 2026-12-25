@@ -488,3 +488,34 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       }).pipe(Effect.provide(ProcessRunner.layer)),
   );
 });
+
+it.layer(NodeServices.layer)("RepositoryIdentityResolver.withPerforce", (it) => {
+  it.effect("knows a Perforce workspace by its Swarm server, and by its remote without one", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-identity-perforce-" });
+      yield* git(cwd, ["init"]);
+      yield* git(cwd, ["remote", "add", "origin", "git@github.com:T3Tools/t3code.git"]);
+      const remotes = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+      const swarm = {
+        canonicalKey: "swarm.example.com/swarm/reviews",
+        locator: {
+          source: "git-remote" as const,
+          remoteName: "swarm",
+          remoteUrl: "https://swarm.example.com/swarm/reviews",
+        },
+      };
+      const keyFor = (isPerforce: boolean, identity: typeof swarm | null) =>
+        RepositoryIdentityResolver.withPerforce(remotes, {
+          isPerforce: () => Effect.succeed(isPerforce),
+          identity: () => Effect.succeed(identity),
+        })
+          .resolve(cwd)
+          .pipe(Effect.map((resolved) => resolved?.canonicalKey));
+
+      expect(yield* keyFor(true, swarm)).toBe("swarm.example.com/swarm/reviews");
+      expect(yield* keyFor(true, null)).toBe("github.com/t3tools/t3code");
+      expect(yield* keyFor(false, swarm)).toBe("github.com/t3tools/t3code");
+    }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
+});

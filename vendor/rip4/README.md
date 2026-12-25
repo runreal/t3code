@@ -1,6 +1,6 @@
 # Perforce client packages
 
-`@rip4/p4` and `@rip4/p4-native` from [runreal/rip4](https://github.com/runreal/rip4) (MIT), packed
+`@rip4/p4`, `@rip4/p4-native` and `@rip4/swarm` from [runreal/rip4](https://github.com/runreal/rip4) (MIT), packed
 with `vp run package:npm` there. They hold JavaScript only.
 
 The native library, `@rip4/libp4x-<platform>-<arch>`, is not here. Until it is on npm, point

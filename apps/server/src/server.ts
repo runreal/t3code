@@ -104,6 +104,7 @@ import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.t
 import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import * as SourceControlBuiltInDrivers from "./sourceControl/builtInDrivers.ts";
+import * as SwarmConnections from "./sourceControl/swarm/SwarmConnections.ts";
 import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
 import { sourceControlDefinitions } from "./sourceControl/sourceControlDefinitions.ts";
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
@@ -492,7 +493,9 @@ const layerRepositoryIdentityResolver = Layer.effect(
   RepositoryIdentityResolver.RepositoryIdentityResolver,
   Effect.gen(function* () {
     const registry = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
-    return yield* RepositoryIdentityResolver.make({
+    const swarm = yield* SwarmConnections.SwarmConnections;
+    const vcs = yield* VcsDriverRegistry.VcsDriverRegistry;
+    const remotes = yield* RepositoryIdentityResolver.make({
       refine: Effect.fn(function* (identity: RepositoryIdentity) {
         const claimed = identity.provider !== undefined && identity.provider !== "unknown";
         for (const { kind } of sourceControlDefinitions.definitions) {
@@ -509,6 +512,14 @@ const layerRepositoryIdentityResolver = Layer.effect(
         }
         return identity;
       }),
+    });
+    return RepositoryIdentityResolver.withPerforce(remotes, {
+      isPerforce: (cwd) =>
+        vcs.detect({ cwd }).pipe(
+          Effect.map((handle) => handle?.kind === "perforce"),
+          Effect.orElseSucceed(() => false),
+        ),
+      identity: swarm.identity,
     });
   }),
 ).pipe(Layer.provide(layerSourceControlProviderRegistry), Layer.provide(ProcessRunner.layer));

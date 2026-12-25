@@ -7,6 +7,7 @@ import * as Forgejo from "@t3tools/source-control-forgejo/shared/definition";
 import * as GitCafe from "@t3tools/source-control-gitcafe/shared/definition";
 import * as GitHub from "@t3tools/source-control-github/shared/definition";
 import * as GitLab from "@t3tools/source-control-gitlab/shared/definition";
+import * as Swarm from "@t3tools/source-control-swarm/shared/definition";
 import * as TanStackSource from "@t3tools/source-control-tanstack-source/shared/definition";
 
 export { canonicalizePullRequestUrl as canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-gitcafe/shared/definition";
@@ -28,6 +29,7 @@ export const builtInSourceControlDefinitions = makeSourceControlDefinitionRegist
     Bitbucket.definition,
     BitbucketDataCenter.definition,
     AzureDevOps.definition,
+    Swarm.definition,
   ],
   {
     claimChangeRequestUrlsFirst: [
@@ -48,6 +50,8 @@ export const builtInSourceControlDefinitions = makeSourceControlDefinitionRegist
       // Bitbucket Cloud also claims self-hosted names, for a server too old to tell them apart.
       BitbucketDataCenter.definition.kind,
       Bitbucket.definition.kind,
+      // Its made-up remote has a path that a repository elsewhere could have too.
+      Swarm.definition.kind,
     ],
   },
 );

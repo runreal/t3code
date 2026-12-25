@@ -126,7 +126,7 @@ export const makeOpenWorkspace = Effect.gen(function* () {
 });
 
 /** Placeholder content for a file that is not read: Git reports a NUL as a binary change. */
-const placeholder = (identity: string) => new TextEncoder().encode(`\0${identity}\n`);
+export const placeholder = (identity: string) => new TextEncoder().encode(`\0${identity}\n`);
 
 /** Puts synced revisions and local files into `store`. */
 export const makeReader = Effect.fn("perforceWorkspaceFiles.makeReader")(function* (

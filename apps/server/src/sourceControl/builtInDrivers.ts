@@ -1,19 +1,23 @@
 import type { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import type {
-  SourceControlDriver,
   SourceControlDriverInstance,
+  SourceControlDriverServices,
 } from "@t3tools/source-control-core/server/driver";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
+import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
 
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as ServerSourceControlHost from "./ServerSourceControlHost.ts";
 import { sourceControlDefinitions } from "./sourceControlDefinitions.ts";
+import * as SwarmConnections from "./swarm/SwarmConnections.ts";
 
 /** Every host's driver, built on first use. Everything that reads a host reads it here. */
 export class SourceControlDrivers extends Context.Service<
@@ -42,7 +46,18 @@ export function fromInstances(
   };
 }
 
-type DriverImport = () => Promise<{ readonly driver: Pick<SourceControlDriver, "make"> }>;
+/** Swarm is read through the server's Perforce sessions, which no driver package can reach. */
+type DriverServices =
+  | SourceControlDriverServices
+  | SwarmConnections.SwarmConnections
+  | VcsProcess.VcsProcess
+  | Path.Path;
+
+type DriverImport = () => Promise<{
+  readonly driver: {
+    readonly make: Effect.Effect<SourceControlDriverInstance, never, DriverServices | Scope.Scope>;
+  };
+}>;
 
 // Each driver is a large module graph, and most servers only ever talk to one host.
 const DRIVERS: Readonly<Record<string, DriverImport>> = {
@@ -56,6 +71,7 @@ const DRIVERS: Readonly<Record<string, DriverImport>> = {
   "bitbucket-data-center": () =>
     import("@t3tools/source-control-bitbucket-data-center/server/driver"),
   "azure-devops": () => import("@t3tools/source-control-azure-devops/server/driver"),
+  swarm: () => import("./swarm/driver.ts"),
 };
 
 /** @public */
@@ -67,6 +83,7 @@ export const DriverLoaders = Context.Reference<Readonly<Record<string, DriverImp
 /** @public */
 export const make = Effect.gen(function* () {
   const driverLoaders = yield* DriverLoaders;
+  const flags = yield* FeatureFlags.FeatureFlags;
   const serverScope = yield* Effect.scope;
   const loaded = new Map<SourceControlProviderKind, SourceControlDriverInstance>();
 
@@ -96,6 +113,7 @@ export const make = Effect.gen(function* () {
 
   const drivers = new Map(
     sourceControlDefinitions.definitions.flatMap(({ kind }) => {
+      if (kind === SwarmConnections.SWARM && !flags.perforce) return [];
       const load = driverLoaders[kind];
       return load === undefined ? [] : [[kind, { kind, load }] as const];
     }),
@@ -113,6 +131,7 @@ export const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(SourceControlDrivers, make).pipe(
+  Layer.provideMerge(SwarmConnections.layer),
   Layer.provideMerge(ServerSourceControlHost.layer),
   Layer.provideMerge(SourceControlRateLimit.layer),
 );
