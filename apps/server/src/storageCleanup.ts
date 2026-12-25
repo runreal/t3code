@@ -48,6 +48,7 @@ import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import { checkpointRepositoryPath } from "./vcs/PerforceCheckpoints.ts";
 import * as ServerConfig from "./config.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
@@ -3046,6 +3047,9 @@ const make = Effect.gen(function* () {
         const owned = targets.get(key) ?? new Set<string>();
         for (const prefix of prefixes) owned.add(prefix);
         targets.set(key, owned);
+        // A Perforce workspace's checkpoints are in a repository of the server's own.
+        const perforce = yield* checkpointRepositoryPath(config.stateDir, cwd);
+        if (yield* fs.exists(perforce)) targets.set(perforce, owned);
       }
     }
     const repositories = new Map<

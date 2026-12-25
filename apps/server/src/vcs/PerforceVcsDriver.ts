@@ -9,28 +9,22 @@ import { VcsRepositoryDetectionError, VcsUnsupportedOperationError } from "@t3to
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import * as ContentDiffStore from "./contentDiffStore.ts";
-import * as PerforceConnections from "./PerforceConnections.ts";
+import * as PerforceCheckpoints from "./PerforceCheckpoints.ts";
+import type * as PerforceConnections from "./PerforceConnections.ts";
+import * as WorkspaceFiles from "./perforceWorkspaceFiles.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 
 // A reconcile can open a whole game's content; the list still shows files past these limits.
 const MAX_COMPARED_FILES = 1_000;
-const MAX_COMPARED_FILE_BYTES = 1024 * 1024;
-const PRINT_BATCH = 50;
 const STATUS_MAX_FILES = 1_000;
 const PATCH_MAX_BYTES = 120_000;
 const FILE_PATCH_MAX_BYTES = 1024 * 1024;
-const CACHED_REVISIONS = 5_000;
 // The reads of one file each that follow a file list are of the same state of the workspace.
 const SNAPSHOT_REUSE_MS = 60_000;
-
-const ADDS = new Set(["add", "branch", "move/add", "import"]);
-const DELETES = new Set(["delete", "move/delete", "purge", "archive"]);
-const BINARY_TYPE = /^(?:[a-z]*binary|tempobj|apple|resource|uresource|xtempobj)\b/;
 
 interface Snapshot {
   readonly takenAt: number;
@@ -40,144 +34,34 @@ interface Snapshot {
   readonly uncompared: ReadonlyArray<string>;
 }
 
-/** `//client/dir/a%40b.txt` as `dir/a@b.txt`; null for a path outside the workspace. */
-function workspaceRelativePath(clientFile: string, client: string): string | null {
-  const prefix = `//${client}/`;
-  if (!clientFile.startsWith(prefix)) return null;
-  const encoded: Readonly<Record<string, string>> = { "23": "#", "25": "%", "2A": "*", "40": "@" };
-  const relative = clientFile
-    .slice(prefix.length)
-    .replace(/%(23|25|2A|40)/giu, (whole, code: string) => encoded[code.toUpperCase()] ?? whole);
-  // One path per line and per NUL-terminated record; `..` cannot come from a client view.
-  return relative === "" || /[\0\r\n]/.test(relative) || relative.split("/").includes("..")
-    ? null
-    : relative;
-}
-
 export const makeVcsDriver = Effect.fn("PerforceVcsDriver.make")(function* () {
-  const connections = yield* PerforceConnections.PerforceConnections;
-  const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const store = yield* ContentDiffStore.make("perforce");
+  const store = yield* ContentDiffStore.make({ label: "perforce" });
+  const openWorkspace = yield* WorkspaceFiles.makeOpenWorkspace;
+  const reader = yield* WorkspaceFiles.makeReader(store);
+  const checkpoints = yield* PerforceCheckpoints.make();
   const locks = yield* KeyedLock.make<string>();
-  // Submitted revisions never change; least recently used first.
-  const revisions = new Map<string, ContentDiffStore.ContentId>();
   const snapshots = new Map<string, Snapshot>();
-
-  const rememberRevision = (key: string, id: ContentDiffStore.ContentId) => {
-    revisions.delete(key);
-    revisions.set(key, id);
-    if (revisions.size > CACHED_REVISIONS) revisions.delete(revisions.keys().next().value!);
-  };
-
-  const openWorkspace = Effect.fn("PerforceVcsDriver.openWorkspace")(function* (cwd: string) {
-    const workspace = yield* connections.workspace(cwd);
-    const real = (target: string) =>
-      fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => path.resolve(target)));
-    const [folder, root] = yield* Effect.all([real(cwd), real(workspace.root)]);
-    const relative = path.relative(root, folder);
-    // P4CLIENT can come from the environment and name a workspace somewhere else.
-    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-      return yield* new PerforceConnections.PerforceError({
-        operation: "openWorkspace",
-        cwd,
-        problem: "no-workspace",
-      });
-    }
-    return { ...workspace, root };
-  });
-
-  /** Placeholder content for a file that is not read: Git reports a NUL as a binary change. */
-  const placeholder = (identity: string) => new TextEncoder().encode(`\0${identity}\n`);
 
   const compare = Effect.fn("PerforceVcsDriver.compare")(function* (
     workspace: PerforceConnections.PerforceWorkspace,
     opened: ReadonlyArray<OpenedFile>,
   ) {
     const files = opened.flatMap((file) => {
-      const relative = workspaceRelativePath(file.clientFile, workspace.name);
-      return relative === null ? [] : [{ file, relative }];
+      const described = WorkspaceFiles.describeOpened(file, workspace);
+      return described === null ? [] : [described];
     });
     const compared = files.slice(0, MAX_COMPARED_FILES);
-
-    const locals = yield* Effect.forEach(
-      compared,
-      ({ file, relative }) =>
-        DELETES.has(file.action)
-          ? Effect.succeed(null)
-          : fileSystem.stat(path.join(workspace.root, relative)).pipe(
-              Effect.map((info) => (info.type === "File" ? info : null)),
-              Effect.orElseSucceed(() => null),
-            ),
-      { concurrency: 16 },
-    );
-    const skipped = compared.map(
-      ({ file }, index) =>
-        BINARY_TYPE.test(file.type) || Number(locals[index]?.size ?? 0) > MAX_COMPARED_FILE_BYTES,
-    );
-    const baseKeys = compared.map(({ file }) =>
-      ADDS.has(file.action) || typeof file.haveRev !== "number"
-        ? null
-        : `${file.depotFile}#${file.haveRev}`,
-    );
-
-    const missing = [
-      ...new Set(
-        baseKeys.flatMap((key, index) =>
-          key === null || skipped[index] || revisions.has(key) ? [] : [key],
-        ),
-      ),
-    ];
-    for (let at = 0; at < missing.length; at += PRINT_BATCH) {
-      const batch = missing.slice(at, at + PRINT_BATCH);
-      const printed = yield* workspace.run("print", (p4) => p4.print(batch));
-      const ids = yield* store.addContents(printed.map((file) => file.content));
-      printed.forEach((file, index) =>
-        rememberRevision(`${file.depotFile}#${file.rev}`, ids[index]!),
-      );
-    }
-
-    // Both sides of a file that is not compared, so that it still shows as changed.
-    const placeholders = yield* store.addContents(
-      compared.flatMap(({ file }, index) =>
-        skipped[index]
-          ? [
-              placeholder(baseKeys[index] ?? ""),
-              placeholder(
-                `${file.clientFile} ${locals[index]?.size} ${Option.getOrUndefined(locals[index]?.mtime ?? Option.none())?.getTime()}`,
-              ),
-            ]
-          : [],
-      ),
-    );
-    const readable = compared.flatMap(({ relative }, index) =>
-      skipped[index] || locals[index] === null ? [] : [path.join(workspace.root, relative)],
-    );
-    const localIds = yield* store.addFiles(readable);
-
-    let nextPlaceholder = 0;
-    let nextLocal = 0;
-    const changes = compared.map(({ relative }, index): ContentDiffStore.ContentChange => {
-      const key = baseKeys[index]!;
-      const hasLocal = locals[index] !== null;
-      if (skipped[index]) {
-        const before = placeholders[nextPlaceholder++]!;
-        const after = placeholders[nextPlaceholder++]!;
-        return {
-          path: relative,
-          before: key === null ? null : before,
-          after: hasLocal ? after : null,
-        };
-      }
-      return {
-        path: relative,
-        before: key === null ? null : (revisions.get(key) ?? null),
-        after: hasLocal ? localIds[nextLocal++]! : null,
-      };
-    });
+    const contents = yield* reader.read(workspace, compared);
     return {
-      trees: yield* store.trees(changes),
-      uncompared: files.slice(MAX_COMPARED_FILES).map(({ relative }) => relative),
+      trees: yield* store.trees(
+        compared.map(({ path: name }, index) => ({
+          path: name,
+          before: contents[index]!.base,
+          after: contents[index]!.local,
+        })),
+      ),
+      uncompared: files.slice(MAX_COMPARED_FILES).map((file) => file.path),
     };
   });
 
@@ -354,7 +238,9 @@ export const makeVcsDriver = Effect.fn("PerforceVcsDriver.make")(function* () {
       function* (input) {
         const snapshot = yield* locks.withLock(input.cwd, snapshotForFile(input.cwd));
         const read = (tree: string, name: string) =>
-          store.read(tree, name, MAX_COMPARED_FILE_BYTES).pipe(Effect.map(({ stdout }) => stdout));
+          store
+            .read(tree, name, WorkspaceFiles.MAX_READ_FILE_BYTES)
+            .pipe(Effect.map(({ stdout }) => stdout));
         const [oldContents, newContents] = yield* Effect.all(
           [
             input.changeType === "new"
@@ -397,19 +283,7 @@ export const makeVcsDriver = Effect.fn("PerforceVcsDriver.make")(function* () {
 
   return VcsDriver.VcsDriver.of({
     execute: unsupported("execute"),
-    checkpoints: {
-      captureCheckpoint: unsupported("captureCheckpoint"),
-      resolveCleanHead: unsupported("resolveCleanHead"),
-      captureHeadCheckpoint: unsupported("captureHeadCheckpoint"),
-      hasCheckpointRef: unsupported("hasCheckpointRef"),
-      copyCheckpointRef: unsupported("copyCheckpointRef"),
-      copyCheckpointRefIfUnchanged: unsupported("copyCheckpointRefIfUnchanged"),
-      restoreCheckpoint: unsupported("restoreCheckpoint"),
-      saveIndex: () => Effect.succeed(Effect.void),
-      diffCheckpoints: unsupported("diffCheckpoints"),
-      listAuthoredPaths: unsupported("listAuthoredPaths"),
-      deleteCheckpointRefs: unsupported("deleteCheckpointRefs"),
-    },
+    checkpoints,
     workspace: { localStatus, getReviewDiffPreview, getReviewDiffFileContents },
     // `.t3code/vcs.json` names Perforce, so no server has to confirm it. The status then reports a
     // missing sign-in or workspace; "no repository" would hide the reason.

@@ -42,6 +42,7 @@ import type { TerminalSummary } from "@t3tools/contracts/terminal";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerConfig from "./config.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
+import { checkpointRepositoryPath } from "./vcs/PerforceCheckpoints.ts";
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
@@ -872,6 +873,28 @@ describe("checkpoint ref cleanup", () => {
         // A deleted thread's capture index goes with its refs; a live thread keeps its own.
         expect(yield* fs.exists(captureIndexOf(deleted.at(-1)!))).toBe(false);
         expect(yield* fs.exists(captureIndexOf(active.at(-1)!))).toBe(true);
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+
+  it.live("prunes a deleted thread's Perforce checkpoints", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, command, addThread } = yield* checkpointCleanupFixture();
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        const store = yield* checkpointRepositoryPath(stateDir, worktree);
+        yield* fs.makeDirectory(store, { recursive: true });
+        yield* command(store, ["init", "--quiet", "--bare", `${store}/.git`]);
+        const tree = (yield* command(store, ["write-tree"])).stdout.trim();
+        const commit = (yield* command(store, ["commit-tree", "-m", "checkpoint", tree])).stdout;
+        const [deleted] = yield* addThread("deleted", { deleted: true });
+        const [active] = yield* addThread("active");
+        for (const ref of [deleted!, active!]) {
+          yield* command(store, ["update-ref", ref, commit.trim()]);
+        }
+        yield* service.runNow;
+        const { stdout } = yield* command(store, ["for-each-ref", "--format=%(refname)"]);
+        expect(stdout.trim()).toBe(active);
       }).pipe(Effect.provide(Sqlite.layerMemory)),
     ),
   );

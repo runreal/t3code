@@ -60,16 +60,21 @@ function parseChangedFiles(stdout: string): ReadonlyArray<ReviewDiffFileStat> {
 
 /**
  * Compares files of a system other than Git with Git itself, so a diff has the format, rename
- * detection and binary handling that clients already read. The repository is private to the server
- * process, holds only what was compared, and is removed with the scope.
+ * detection and binary handling that clients already read. The repository holds only what was
+ * compared, never a checkout. Without `keepIn` it is removed with the scope.
  */
-export const make = Effect.fn("contentDiffStore.make")(function* (label: string) {
+export const make = Effect.fn("contentDiffStore.make")(function* (options: {
+  readonly label: string;
+  /** Where to keep the repository, for content that has to outlive the server process. */
+  readonly keepIn?: string;
+}) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const process = yield* VcsProcess.VcsProcess;
-  const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: `t3-${label}-diff-` });
-  const repository = path.join(root, "objects.git");
+  const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: `t3-${options.label}-diff-` });
+  const repository = options.keepIn ?? path.join(root, "objects.git");
   let sequence = 0;
+  let isCreated = false;
 
   const git = (
     operation: string,
@@ -90,7 +95,19 @@ export const make = Effect.fn("contentDiffStore.make")(function* (label: string)
         ...options.env,
       },
     });
-  const created = yield* Effect.cached(git("init", ["init", "--quiet", "--bare", repository]));
+  // Not `Effect.cached`, which would also keep an interruption. Running `git init` again is safe.
+  const created = Effect.suspend(() =>
+    isCreated
+      ? Effect.void
+      : fileSystem.makeDirectory(path.dirname(repository), { recursive: true }).pipe(
+          Effect.andThen(git("init", ["init", "--quiet", "--bare", repository])),
+          Effect.andThen(
+            Effect.sync(() => {
+              isCreated = true;
+            }),
+          ),
+        ),
+  );
 
   /** Stores the files at `paths` byte for byte; the ids are in the same order. */
   const addFiles = Effect.fn("contentDiffStore.addFiles")(function* (paths: ReadonlyArray<string>) {
@@ -119,6 +136,47 @@ export const make = Effect.fn("contentDiffStore.make")(function* (label: string)
       Effect.andThen(addFiles(paths)),
       Effect.ensuring(fileSystem.remove(folder, { recursive: true }).pipe(Effect.ignore)),
     );
+  });
+
+  const setRef = (ref: string, commit: string) =>
+    git("setRef", ["update-ref", ref, commit]).pipe(Effect.asVoid);
+
+  const addCommit = Effect.fn("contentDiffStore.addCommit")(function* (
+    ref: string,
+    entries: ReadonlyArray<readonly [path: string, id: ContentId]>,
+  ) {
+    const tree = yield* writeTree(entries);
+    const { stdout } = yield* git("commitTree", ["commit-tree", "-m", "t3 checkpoint", tree], {
+      env: {
+        GIT_AUTHOR_NAME: "T3 Code",
+        GIT_AUTHOR_EMAIL: "t3code@users.noreply.github.com",
+        GIT_COMMITTER_NAME: "T3 Code",
+        GIT_COMMITTER_EMAIL: "t3code@users.noreply.github.com",
+      },
+    });
+    const commit = stdout.trim();
+    yield* setRef(ref, commit);
+    return commit;
+  });
+
+  const resolveCommit = Effect.fn("contentDiffStore.resolveCommit")(function* (ref: string) {
+    yield* created;
+    const { exitCode, stdout } = yield* git(
+      "resolveCommit",
+      ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`],
+      { allowNonZeroExit: true },
+    );
+    return exitCode === 0 ? stdout.trim() : null;
+  });
+
+  const deleteRefs = Effect.fn("contentDiffStore.deleteRefs")(function* (
+    refs: ReadonlyArray<string>,
+  ) {
+    if (refs.length === 0) return;
+    yield* created;
+    yield* git("deleteRefs", ["update-ref", "--stdin", "-z"], {
+      stdin: refs.map((ref) => `delete ${ref}\0\0`).join(""),
+    });
   });
 
   const writeTree = Effect.fn("contentDiffStore.writeTree")(function* (
@@ -159,6 +217,40 @@ export const make = Effect.fn("contentDiffStore.make")(function* (label: string)
   return {
     addFiles,
     addContents,
+    /** Names a commit of these contents `ref`, which keeps them until the ref is deleted. */
+    addCommit,
+    setRef,
+    resolveCommit,
+    deleteRefs,
+    /** Drops contents that no ref keeps. The caller must not hold an id from before. */
+    collectGarbage: git("collectGarbage", ["gc", "--quiet", "--prune=now"], {
+      timeoutMs: 120_000,
+    }).pipe(Effect.asVoid),
+    /** The compared files as `git diff` prints them, for readers of Git's own output. */
+    diff: (
+      trees: ContentTrees,
+      options: {
+        readonly format: "patch" | "numstat";
+        readonly ignoreWhitespace: boolean;
+        readonly paths?: ReadonlyArray<string>;
+        readonly maxOutputBytes: number;
+      },
+    ) =>
+      git(
+        "diff",
+        [
+          ...diffArgs(options.ignoreWhitespace),
+          ...(options.format === "numstat" ? ["--numstat", "-z"] : ["--patch"]),
+          trees.before,
+          trees.after,
+          "--",
+          ...(options.paths ?? []).map((name) => `:(top,literal)${name}`),
+        ],
+        {
+          maxOutputBytes: options.maxOutputBytes,
+          outputMode: options.format === "numstat" ? "error" : "truncate",
+        },
+      ).pipe(Effect.map(({ stdout }) => stdout)),
     trees: (changes: ReadonlyArray<ContentChange>) =>
       Effect.all({
         before: writeTree(side(changes, "before")),

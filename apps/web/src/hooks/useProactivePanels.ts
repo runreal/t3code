@@ -48,7 +48,7 @@ export function useProactivePanels(input: {
   readonly latestRun: { readonly runId: RunId; readonly status: string } | null;
   readonly latestRunSettled: boolean;
   readonly turnDiffSummaries: ReadonlyArray<TurnDiffSummary>;
-  readonly isGitRepo: boolean | undefined;
+  readonly hasTurnDiffs: boolean | undefined;
   readonly linkedPullRequest: ThreadLinkedPullRequest | null;
   readonly hasLinkedPullRequestDetail: boolean;
   readonly pullRequestsKey: string | null;
@@ -71,7 +71,7 @@ export function useProactivePanels(input: {
     latestRun: activeLatestRun,
     latestRunSettled,
     turnDiffSummaries,
-    isGitRepo,
+    hasTurnDiffs,
     linkedPullRequest: linkedThreadPullRequest,
     hasLinkedPullRequestDetail,
     pullRequestsKey: proactivePullRequestsKey,
@@ -249,7 +249,7 @@ export function useProactivePanels(input: {
     const diffAction = eligibleCompletion
       ? resolveProactiveTurnDiffAction({
           checkpoint: completedCheckpoint,
-          isGitRepo,
+          isGitRepo: hasTurnDiffs,
         })
       : "ignore";
     proactivePanelObservationRef.current = {
@@ -288,7 +288,7 @@ export function useProactivePanels(input: {
     clientSettingsHydrated,
     hasActiveSubagents,
     hasLinkedPullRequestDetail,
-    isGitRepo,
+    hasTurnDiffs,
     latestRunSettled,
     linkedThreadPullRequest,
     onDiffPanelOpen,

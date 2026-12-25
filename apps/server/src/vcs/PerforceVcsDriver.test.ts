@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { P4CommandError, type Output, type Transport } from "@rip4/p4";
+import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -212,5 +213,178 @@ it.live("a Perforce workspace never reaches Git, and needs its flag", () =>
       create: "This action needs a Git repository.",
     });
     assert.strictEqual((yield* inspect(false)).kind, null);
+  }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
+);
+
+/** A workspace whose open files, submitted changes and synced files a test sets as it goes. */
+interface WorkspaceState {
+  opened: ReadonlyArray<readonly [path: string, action: string, haveRev: string]>;
+  synced: ReadonlyArray<string>;
+  submitted: ReadonlyArray<{ readonly change: string; readonly path: string }>;
+}
+
+function fakeWorkspace(root: string, state: WorkspaceState): Transport {
+  const base = fakeServer(root, []);
+  const transport: Transport = {
+    ...base,
+    async *run(command, args, options) {
+      const names = args.map(String);
+      if (command === "opened") {
+        for (const file of state.opened) yield opened(...file);
+      } else if (command === "client") {
+        yield stat({
+          Client: "ws",
+          Owner: "dev",
+          Description: "",
+          Root: root,
+          Options: "noallwrite noclobber nocompress unlocked nomodtime normdir",
+          SubmitOptions: "submitunchanged",
+          LineEnd: "local",
+          View0: "//depot/... //ws/...",
+        });
+      } else if (command === "changes") {
+        const from = names.includes("-e") ? Number(names[names.indexOf("-e") + 1]) : 0;
+        const newest = state.submitted.filter(({ change }) => Number(change) >= from);
+        for (const { change } of newest.toReversed().slice(0, names.includes("-c") ? 20 : 1)) {
+          yield stat({
+            change,
+            time: "1",
+            user: "dev",
+            client: "ws",
+            status: "submitted",
+            changeType: "public",
+            desc: "",
+          });
+        }
+      } else if (command === "describe") {
+        const { change, path } = state.submitted.find((other) => other.change === names.at(-1))!;
+        yield stat({
+          change,
+          time: "1",
+          user: "dev",
+          client: "ws",
+          status: "submitted",
+          changeType: "public",
+          desc: "",
+          depotFile0: `//depot/${path}`,
+          action0: "edit",
+          type0: "text",
+          rev0: "2",
+        });
+      } else if (command === "where") {
+        for (const name of names) {
+          const path = name.slice("//depot/".length);
+          yield stat({ depotFile: name, clientFile: `//ws/${path}`, path: `${root}/${path}` });
+        }
+      } else if (command === "fstat") {
+        for (const name of names) {
+          const path = name.slice("//ws/".length);
+          if (!state.synced.includes(path)) continue;
+          yield stat({
+            depotFile: `//depot/${path}`,
+            clientFile: `${root}/${path}`,
+            headType: "text",
+            haveRev: "1",
+          });
+        }
+      } else yield* base.run(command, args, options);
+    },
+    with: () => transport,
+  };
+  return transport;
+}
+
+it.live("a turn's diff has what the turn changed, open in Perforce or not", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fileSystem.realPath(
+      yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-perforce-ws-" }),
+    );
+    // Old enough that `p4 edit`, which keeps the time, can be told from an edit.
+    const past = 1_700_000_000;
+    const write = (name: string, content: string, mode = 0o644, at?: number) =>
+      Effect.gen(function* () {
+        const file = path.join(root, name);
+        yield* fileSystem.makeDirectory(path.dirname(file), { recursive: true });
+        yield* fileSystem.remove(file, { force: true });
+        yield* fileSystem.writeFileString(file, content);
+        if (at) yield* fileSystem.utimes(file, at, at);
+        yield* fileSystem.chmod(file, mode);
+      });
+    const synced = ["edited.txt", "opened.txt", "loose.txt", "sent.txt"];
+    for (const name of synced) yield* write(name, "one\ntwo\n", 0o444, past);
+    yield* write("mine.txt", "mine\nsecret of the user\n", 0o644, past);
+    yield* write(".p4ignore", "out/*\n!out/kept.txt\nlogs/\n", 0o644, past);
+    const state: WorkspaceState = {
+      opened: [["mine.txt", "add", "none"]],
+      synced,
+      submitted: [{ change: "7", path: "edited.txt" }],
+    };
+
+    yield* Effect.gen(function* () {
+      const { checkpoints } = yield* PerforceVcsDriver.makeVcsDriver();
+      const ref = (ordinal: number) => CheckpointRef.make(`refs/t3/test/${ordinal}`);
+      const capture = (ordinal: number) =>
+        checkpoints.captureCheckpoint({
+          cwd: root,
+          checkpointRef: ref(ordinal),
+          ...(ordinal === 0 ? {} : { previousCheckpointRef: ref(ordinal - 1) }),
+        });
+      const numstat = (from: number, to: number) =>
+        checkpoints
+          .diffCheckpoints({
+            cwd: root,
+            fromCheckpointRef: ref(from),
+            toCheckpointRef: ref(to),
+            ignoreWhitespace: false,
+            format: "numstat",
+          })
+          .pipe(Effect.map((output) => output.split("\0").filter(Boolean)));
+
+      assert.isNull(yield* capture(0));
+      yield* write("edited.txt", "one\nTWO\n");
+      yield* fileSystem.chmod(path.join(root, "opened.txt"), 0o644);
+      yield* write("loose.txt", "one\ntwo\nthree\n");
+      yield* write("sent.txt", "one\ntwo\nsent\n", 0o444);
+      yield* write("new.txt", "new\n");
+      yield* write("out/kept.txt", "kept\n");
+      yield* write("out/ignored.txt", "ignored\n");
+      yield* write("logs/a.txt", "ignored\n");
+      state.opened = [
+        ["mine.txt", "add", "none"],
+        ["edited.txt", "edit", "1"],
+        ["opened.txt", "edit", "1"],
+      ];
+      state.submitted = [...state.submitted, { change: "8", path: "sent.txt" }];
+      const range = yield* capture(1);
+      assert.isFalse(range?.unchanged);
+      const firstTurn = [
+        "1\t1\tedited.txt",
+        "1\t0\tloose.txt",
+        "1\t0\tnew.txt",
+        "1\t0\tout/kept.txt",
+        "1\t0\tsent.txt",
+      ];
+      assert.deepEqual(yield* numstat(0, 1), firstTurn);
+
+      // Submitting changes no content, so the turn that only did that has an empty diff.
+      state.opened = [];
+      state.submitted = [...state.submitted, { change: "9", path: "edited.txt" }];
+      assert.isTrue((yield* capture(2))?.unchanged);
+      assert.deepEqual(yield* numstat(0, 2), firstTurn);
+
+      yield* checkpoints.deleteCheckpointRefs({ cwd: root, checkpointRefs: [ref(1)] });
+      assert.isFalse(yield* checkpoints.hasCheckpointRef({ cwd: root, checkpointRef: ref(1) }));
+      const patch = yield* checkpoints.diffCheckpoints({
+        cwd: root,
+        fromCheckpointRef: ref(0),
+        toCheckpointRef: ref(2),
+        ignoreWhitespace: false,
+        filePaths: ["loose.txt"],
+      });
+      assert.include(patch, "@@ -1,2 +1,3 @@\n one\n two\n+three\n");
+      assert.notInclude(patch, "new.txt");
+    }).pipe(Effect.provide(layerDriver(fakeWorkspace(root, state))));
   }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
 );

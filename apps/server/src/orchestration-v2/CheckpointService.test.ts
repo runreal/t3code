@@ -79,7 +79,7 @@ it.effect(
               IdAllocator.layer,
               layerNoTrackedFolders,
               checkpointStoreTestLayer({
-                isGitRepository: () => Effect.succeed(true),
+                supportsCheckpoints: () => Effect.succeed(true),
                 hasCheckpointRef: () => Effect.succeed(false),
                 captureCheckpoint: () => Effect.fail(captureError),
               }),
@@ -141,7 +141,7 @@ it.effect("a failed background preparation can retry only after a checkpoint suc
           IdAllocator.layer,
           layerNoTrackedFolders,
           checkpointStoreTestLayer({
-            isGitRepository: () => Effect.succeed(true),
+            supportsCheckpoints: () => Effect.succeed(true),
             captureCheckpoint: ({ onStagingTimeout }) => {
               if (canStage) return Effect.succeed(null);
               onStagingTimeout?.(prepare);
@@ -205,7 +205,7 @@ it.effect(
             IdAllocator.layer,
             layerNoTrackedFolders,
             checkpointStoreTestLayer({
-              isGitRepository: () => Effect.succeed(true),
+              supportsCheckpoints: () => Effect.succeed(true),
               hasCheckpointRef: ({ checkpointRef }) =>
                 Ref.get(refs).pipe(Effect.map((current) => current.has(checkpointRef))),
               captureCheckpoint: ({ checkpointRef }) =>
@@ -279,7 +279,7 @@ it.effect.each([
           IdAllocator.layer,
           layerNoTrackedFolders,
           checkpointStoreTestLayer({
-            isGitRepository: () => Effect.succeed(true),
+            supportsCheckpoints: () => Effect.succeed(true),
             hasCheckpointRef: () => Effect.succeed(false),
             copyCheckpointRef: () => record("copy").pipe(Effect.as(row.copy)),
             captureCheckpoint: () => record("snapshot").pipe(Effect.as(null)),
@@ -341,7 +341,8 @@ it.effect(
               submodules: () => Effect.succeed([]),
             }),
             checkpointStoreTestLayer({
-              isGitRepository: (cwd) => record(`probe ${cwd}`).pipe(Effect.as(cwd !== "/wrapper")),
+              supportsCheckpoints: (cwd) =>
+                record(`probe ${cwd}`).pipe(Effect.as(cwd !== "/wrapper")),
               resolveCleanHead: (cwd) =>
                 Effect.gen(function* () {
                   // One repository is too slow for the turn to wait on.
@@ -484,7 +485,7 @@ it.effect("copies the baseline of a repository whose uncommitted work a turn lef
           IdAllocator.layer,
           layerNoTrackedFolders,
           checkpointStoreTestLayer({
-            isGitRepository: () => Effect.succeed(true),
+            supportsCheckpoints: () => Effect.succeed(true),
             resolveCleanHead: () => Effect.succeed(null),
             hasCheckpointRef: () => Effect.succeed(true),
             copyCheckpointRefIfUnchanged: ({ fromCheckpointRef, toCheckpointRef, excludePaths }) =>
