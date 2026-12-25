@@ -49,18 +49,31 @@ Threads in one project share its files, so a turn's diff includes what you or an
 - open the files that were changed without `p4 edit`, with **Find changed files**
 - make changelists, edit their descriptions and move files between them
 - shelve, unshelve, revert and submit
+- resolve files that somebody else changed too
 - get the latest revisions, or switch to another stream
 
 Select files to act on only those. Anything that changes the server, or files on disk, first shows what it will do. If a file changes after that, T3 Code asks you to look again.
 
-While an agent works in the workspace, T3 Code does not revert, unshelve, sync or switch streams for you. Stop the agent or wait for it first. Switching streams also needs a workspace without open files.
+While an agent works in the workspace, T3 Code does not revert, resolve, unshelve, sync or switch streams for you. Stop the agent or wait for it first. Switching streams also needs a workspace without open files.
 
 Agents can do the same. They open files on their own, and can preview the rest. Only a thread with **Full access** can shelve, revert, submit or sync without you.
+
+### Resolve conflicts
+
+When **Get latest** or unshelving brings a newer version of a file you have open, the file is marked **Needs resolving**.
+
+1. Choose **Merge**. Files that changed in different places are combined. Files where both sides changed the same lines stay as they are.
+2. For what is left, open **Choose a version**:
+   - **Keep mine** ignores the newer version. Submitting then undoes it.
+   - **Take theirs** drops your changes.
+   - **Add conflict markers** writes both versions into the file. Edit it yourself, or ask the agent to. Text files only.
+
+A changelist with conflict markers in it cannot be submitted.
 
 ## Not available yet
 
 - Rewinding files to an earlier turn. T3 Code only does that in a thread's own worktree, so **Edit from here** rewinds the conversation and keeps your files.
-- Resolving conflicts: use P4V or `p4 resolve`
+- Comparing both sides of a conflict next to each other: use P4V for that
 - Perforce Swarm reviews
 - A separate workspace for each thread: threads in one project share its files
 - The mobile apps, which show a Perforce project as a plain folder

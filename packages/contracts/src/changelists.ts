@@ -18,6 +18,8 @@ export const ChangelistFile = Schema.Struct({
   path: Schema.String,
   /** Such as `edit`, `add` or `delete`. */
   action: Schema.String,
+  /** A newer revision still has to be merged with the open file. */
+  needsResolve: Schema.optionalKey(Schema.Boolean),
 });
 export type ChangelistFile = typeof ChangelistFile.Type;
 
@@ -88,6 +90,17 @@ export const ChangelistAction = Schema.Union([
     change: ChangelistId,
     files,
     unchangedOnly: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("resolve").annotate({
+      description: "Settle open files whose newer revision was synced.",
+    }),
+    change: ChangelistId,
+    files,
+    how: Schema.Literals(["merge", "yours", "theirs", "markers"]).annotate({
+      description:
+        "`merge` combines both and leaves files with conflicting lines unresolved. For those: `markers` writes both sides into the file for you to edit, `yours` ignores the newer revision, `theirs` discards the open file's changes.",
+    }),
   }),
   Schema.Struct({
     type: Schema.Literal("shelve"),

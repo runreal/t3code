@@ -390,7 +390,7 @@ it.live("a turn's diff has what the turn changed, open in Perforce or not", () =
   }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
 );
 
-it.live("a changelist action runs only as it was previewed", () =>
+it.live("a changelist action runs only as previewed, and never submits conflict markers", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -421,6 +421,8 @@ it.live("a changelist action runs only as it was previewed", () =>
             SubmitOptions: "submitunchanged",
             LineEnd: "local",
           });
+        } else if (command === "opened" && args.includes("-So")) {
+          // No stream spec is open.
         } else {
           if (command === "revert" && args.includes("-n")) yield opened("added.txt", "add", "none");
           yield* base.run(command, args, options);
@@ -461,6 +463,17 @@ it.live("a changelist action runs only as it was previewed", () =>
       );
       assert.strictEqual(done._tag, "Done");
       assert.deepEqual(ran(), ["sync //ws/...@7"]);
+
+      const file = path.join(root, "edited#1.txt");
+      const submit = { type: "submit", change: "default", description: "Merged" } as const;
+      yield* fileSystem.writeFileString(
+        file,
+        ">>>> ORIGINAL //depot/a#1\none\n==== THEIRS //depot/a#2\ntwo\n==== YOURS //ws/a\nthree\n<<<<\n",
+      );
+      const marked = yield* Effect.flip(run({ cwd: root, action: submit }, Effect.void));
+      assert.include(marked.message, "Conflict markers are still in edited#1.txt");
+      yield* fileSystem.writeFileString(file, "two and three\n");
+      yield* preview(submit);
     }).pipe(Effect.provide(layerDriver(transport)));
   }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
 );

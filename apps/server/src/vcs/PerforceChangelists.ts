@@ -48,6 +48,17 @@ interface Plan {
   >;
 }
 
+/** As `p4 resolve -af` writes them around lines that both sides changed. */
+const CONFLICT_START = /^>>>> ORIGINAL /m;
+const CONFLICT_END = /^<<<<\r?$/m;
+const RESOLVE_FLAGS = { merge: "-am", yours: "-ay", theirs: "-at", markers: "-af" } as const;
+const RESOLVE_WARNINGS = {
+  merge: [],
+  yours: ["Submitting then undoes the newer changes in these files."],
+  theirs: ["Your changes in these files will be lost."],
+  markers: ["Edit the files afterwards: both sides stay in them until you remove the markers."],
+} as const;
+
 const countFiles = (count: number, rest: string) =>
   `${count} ${count === 1 ? "file" : "files"}${rest}`;
 
@@ -93,15 +104,38 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (
   });
   type OpenFile = OpenedFile & { readonly path: string };
 
+  /** Open files whose newer revision is synced but not merged yet. */
+  const unresolvedFiles = Effect.fn("PerforceChangelists.unresolvedFiles")(function* (
+    workspace: WorkspaceFiles.OpenWorkspace,
+  ) {
+    const { records } = yield* workspace.run("resolve", (p4) => p4.run("resolve", ["-n", "-o"]));
+    const files = new Map<string, { readonly isText: boolean; readonly basis: string }>();
+    for (const record of records) {
+      const name = WorkspaceFiles.localRelativePath(record.clientFile ?? "", workspace.clientRoot);
+      if (name === null) continue;
+      const earlier = files.get(name);
+      files.set(name, {
+        // A move or a type change can need its own decision beside the content.
+        isText:
+          (earlier?.isText ?? true) &&
+          record.resolveType === "content" &&
+          record.contentResolveType === "3waytext",
+        basis: `${earlier?.basis ?? ""} ${record.resolveType} ${record.fromFile}#${record.endFromRev}`,
+      });
+    }
+    return files;
+  });
+
   const listed = ({ path: name, action }: OpenFile): ChangelistFile => ({ path: name, action });
   const depotFiles = (files: ReadonlyArray<OpenFile>) => files.map((file) => file.depotFile);
 
   const list = Effect.fn("PerforceChangelists.list")(
     function* (input: ChangelistsInput) {
       const workspace = yield* openWorkspace(input.cwd);
-      const [opened, pending] = yield* Effect.all(
+      const [opened, unresolved, pending] = yield* Effect.all(
         [
           openFiles(workspace),
+          unresolvedFiles(workspace),
           workspace.run("changes", (p4) =>
             p4.changes({ status: "pending", client: workspace.name }),
           ),
@@ -109,7 +143,12 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (
         { concurrency: 2 },
       );
       const describe = (id: ChangelistId, description: string, hasShelf: boolean): Changelist => {
-        const files = opened.filter((file) => file.change === id).map(listed);
+        const files = opened
+          .filter((file) => file.change === id)
+          .map((file) => ({
+            ...listed(file),
+            ...(unresolved.has(file.path) ? { needsResolve: true } : {}),
+          }));
         return {
           id,
           description,
@@ -237,6 +276,14 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (
           ),
         { concurrency: 16 },
       );
+    const hasConflictMarkers = Effect.fnUntraced(
+      function* (file: string) {
+        if ((yield* fileSystem.stat(file)).size > WorkspaceFiles.MAX_READ_FILE_BYTES) return false;
+        const text = yield* fileSystem.readFileString(file);
+        return CONFLICT_START.test(text) && CONFLICT_END.test(text);
+      },
+      Effect.orElseSucceed(() => false),
+    );
     const createWith = Effect.fnUntraced(function* (
       description: string,
       files: ReadonlyArray<OpenFile>,
@@ -250,16 +297,9 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (
           : yield* runCommand("reopen", [...change(created), ...depotFiles(files)]);
       return { change: created, warnings };
     });
-    const unresolvedWarning = workspace
-      .run("resolve", (p4) => p4.run("resolve", ["-n"]))
-      .pipe(
-        Effect.map(({ records }) => {
-          const count = new Set(records.map((record) => record.clientFile).filter(Boolean)).size;
-          return count === 0
-            ? []
-            : [countFiles(count, " still to resolve in Perforce before you can submit.")];
-        }),
-      );
+    const unresolvedWarning = Effect.map(unresolvedFiles(workspace), ({ size }) =>
+      size === 0 ? [] : [countFiles(size, " still to resolve before you can submit.")],
+    );
 
     switch (action.type) {
       case "open": {
@@ -453,6 +493,58 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (
           execute: runCommand("revert", args, TRANSFER_TIMEOUT),
         } satisfies Plan;
       }
+      case "resolve": {
+        const { how } = action;
+        const selected = yield* select(action.change, action.files);
+        const unresolved = yield* unresolvedFiles(workspace);
+        const pending = selected.filter((file) => unresolved.has(file.path));
+        // Two versions of a binary file cannot stand in one.
+        const files = pending.filter(
+          (file) => how !== "markers" || unresolved.get(file.path)!.isText,
+        );
+        if (files.length === 0) {
+          return yield* refuse(
+            pending.length === 0
+              ? "These files have nothing to resolve."
+              : "Conflict markers only fit text files. Keep your version or take theirs.",
+          );
+        }
+        const skipped = pending.length - files.length;
+        return {
+          action,
+          files: files.map(listed),
+          warnings: [
+            ...RESOLVE_WARNINGS[how],
+            ...(skipped === 0 ? [] : [countFiles(skipped, " left out: markers only fit text.")]),
+          ],
+          basis: [
+            ...files.map((file) => unresolved.get(file.path)!.basis),
+            ...(yield* stamps(files)),
+          ],
+          execute: Effect.gen(function* () {
+            const { warnings } = yield* runCommand(
+              "resolve",
+              [RESOLVE_FLAGS[how], ...change(action.change), ...depotFiles(files)],
+              TRANSFER_TIMEOUT,
+            );
+            const left = yield* unresolvedFiles(workspace);
+            const conflicts = files.filter((file) => left.has(file.path)).length;
+            return {
+              warnings: [
+                ...warnings,
+                ...(conflicts === 0
+                  ? []
+                  : [
+                      countFiles(
+                        conflicts,
+                        " changed in the same place on both sides. Keep yours, take theirs, or add conflict markers.",
+                      ),
+                    ]),
+              ],
+            };
+          }),
+        } satisfies Plan;
+      }
       case "shelve": {
         const files = yield* select(action.change, action.files);
         const { change: id, description } = action;
@@ -506,12 +598,7 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (
             ...preview.warnings,
             ...(overlapping.length === 0
               ? []
-              : [
-                  countFiles(
-                    overlapping.length,
-                    " open here already, to resolve in Perforce afterwards.",
-                  ),
-                ]),
+              : [countFiles(overlapping.length, " open here already, to resolve afterwards.")]),
           ],
           basis: [...shelf.files.map((file) => file.digest ?? ""), ...(yield* stamps(overlapping))],
           execute: Effect.gen(function* () {
@@ -552,10 +639,7 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (
         ]);
         if (unresolved.length > 0) {
           return yield* refuse(
-            countFiles(
-              unresolved.length,
-              " still to resolve in Perforce before this can be submitted.",
-            ),
+            countFiles(unresolved.length, " still to resolve before this can be submitted."),
           );
         }
         const outdated = states.filter(
@@ -564,12 +648,36 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (
             file.headRev !== undefined &&
             file.haveRev < file.headRev,
         );
+        const removed = outdated.filter((file) => /delete/.test(file.headAction ?? ""));
+        if (removed.length > 0) {
+          return yield* refuse(
+            countFiles(
+              removed.length,
+              " deleted on the server since you opened it. Revert it, or copy your version to a new file.",
+            ),
+          );
+        }
         if (outdated.length > 0) {
           return yield* refuse(
             countFiles(
               outdated.length,
-              " with a newer revision on the server. Sync, then resolve in Perforce.",
+              " with a newer revision on the server. Get latest, then resolve.",
             ),
+          );
+        }
+        const marked = yield* Effect.filter(
+          files.filter(
+            (file) => !WorkspaceFiles.isDelete(file.action) && !WorkspaceFiles.isBinary(file.type),
+          ),
+          (file) => hasConflictMarkers(path.join(workspace.root, file.path)),
+          { concurrency: 16 },
+        );
+        if (marked.length > 0) {
+          return yield* refuse(
+            `Conflict markers are still in ${marked
+              .map((file) => file.path)
+              .slice(0, 10)
+              .join(", ")}. Edit the files, then submit.`,
           );
         }
         const names = files.map(listed);

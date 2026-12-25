@@ -52,6 +52,7 @@ const ACTION_TITLES: Readonly<Record<ChangelistAction["type"], string>> = {
   move: msg("Move files"),
   delete: msg("Delete changelist"),
   revert: msg("Revert files"),
+  resolve: msg("Resolve files"),
   shelve: msg("Shelve files"),
   unshelve: msg("Unshelve files"),
   deleteShelf: msg("Delete shelf"),
@@ -59,11 +60,11 @@ const ACTION_TITLES: Readonly<Record<ChangelistAction["type"], string>> = {
   sync: msg("Get latest"),
   switchStream: msg("Switch stream"),
 };
-const LOSES_WORK: ReadonlySet<ChangelistAction["type"]> = new Set([
-  "revert",
-  "delete",
-  "deleteShelf",
-]);
+const losesWork = (action: ChangelistAction) =>
+  action.type === "revert" ||
+  action.type === "delete" ||
+  action.type === "deleteShelf" ||
+  (action.type === "resolve" && action.how === "theirs");
 /** These do something although they name no file. */
 const NAMES_NO_FILES: ReadonlySet<ChangelistAction["type"]> = new Set(["delete", "switchStream"]);
 
@@ -73,7 +74,7 @@ function FileRow(props: {
   onToggle?: (() => void) | undefined;
 }) {
   const gt = useGT();
-  const { path, action } = props.file;
+  const { path, action, needsResolve } = props.file;
   return (
     <li className="flex items-center gap-2 px-2 py-1 font-mono text-xs">
       {props.onToggle ? (
@@ -84,6 +85,11 @@ function FileRow(props: {
         />
       ) : null}
       <StartTruncatedPath path={path} className="flex-1" />
+      {needsResolve ? (
+        <span className="shrink-0 font-sans text-warning">
+          <T>Needs resolving</T>
+        </span>
+      ) : null}
       <span className="shrink-0 text-muted-foreground">{action}</span>
     </li>
   );
@@ -114,6 +120,16 @@ function ChangelistSection(props: {
   const named = chosen.length === 0 ? {} : { files: chosen };
   const elsewhere = [...selected].filter((path) => !chosen.includes(path));
   const isEmpty = fileCount === 0;
+  const unresolved = files.filter(
+    (file) => file.needsResolve && (chosen.length === 0 || selected.has(file.path)),
+  );
+  const resolve = (how: Extract<ChangelistAction, { readonly type: "resolve" }>["how"]) =>
+    onAction({
+      type: "resolve",
+      change: id,
+      how,
+      ...(unresolved.length === 0 ? {} : { files: unresolved.map((file) => file.path) }),
+    });
   const shelve = () =>
     id === "default"
       ? onDraft({
@@ -215,6 +231,32 @@ function ChangelistSection(props: {
         </ul>
       )}
       <ShownFiles shown={files.length} total={fileCount} />
+      {unresolved.length === 0 ? null : (
+        <div className="flex flex-wrap items-center gap-2 rounded-md bg-warning-surface px-2 py-1.5">
+          <p className="min-w-0 flex-1 text-xs text-warning-foreground">
+            <T>Newer revisions have to be combined with your changes.</T>
+          </p>
+          <Menu>
+            <MenuTrigger render={<Button variant="outline" size="xs" disabled={props.disabled} />}>
+              <T>Choose a version</T>
+            </MenuTrigger>
+            <MenuPopup align="end">
+              <MenuItem onClick={() => resolve("yours")}>
+                <T>Keep mine</T>
+              </MenuItem>
+              <MenuItem onClick={() => resolve("theirs")}>
+                <T>Take theirs</T>
+              </MenuItem>
+              <MenuItem onClick={() => resolve("markers")}>
+                <T>Add conflict markers</T>
+              </MenuItem>
+            </MenuPopup>
+          </Menu>
+          <Button size="xs" disabled={props.disabled} onClick={() => resolve("merge")}>
+            <T context="verb, combine two versions of files">Merge</T>
+          </Button>
+        </div>
+      )}
       <div className="flex flex-wrap justify-end gap-2 px-1">
         {elsewhere.length > 0 ? (
           <Button
@@ -493,7 +535,7 @@ export function ChangelistsDialog(props: {
             {hasNothingToDo ? null : preview !== null ? (
               <Button
                 size="sm"
-                variant={LOSES_WORK.has(preview.action.type) ? "destructive" : "default"}
+                variant={losesWork(preview.action) ? "destructive" : "default"}
                 disabled={disabled}
                 onClick={() => void perform(preview.action, preview.confirm)}
               >

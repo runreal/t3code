@@ -2278,6 +2278,7 @@ export const refreshGitStatus = (
 
 const CHANGELIST_ACTIONS_THAT_REWRITE_FILES: ReadonlySet<ChangelistAction["type"]> = new Set([
   "revert",
+  "resolve",
   "unshelve",
   "sync",
   "switchStream",
