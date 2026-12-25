@@ -59,7 +59,7 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const requestReview = yield* SwarmReviewRequests.make;
 
-  const changelistsIn = Effect.fnUntraced(function* (operation: string, cwd: string) {
+  const workspaceIn = Effect.fnUntraced(function* (operation: string, cwd: string) {
     const failure = (cause?: unknown) =>
       new ChangelistError({
         operation,
@@ -68,36 +68,54 @@ const make = Effect.gen(function* () {
         ...(cause === undefined ? {} : { cause }),
       });
     const handle = yield* registry.detect({ cwd }).pipe(Effect.mapError(failure));
-    return handle?.driver.workspace?.changelists ?? (yield* failure());
+    const changelists = handle?.driver.workspace?.changelists;
+    if (handle === null || changelists === undefined) return yield* failure();
+    return { changelists, root: handle.repository.rootPath };
   });
 
   return WorkspaceChangelists.of({
     list: Effect.fn("WorkspaceChangelists.list")(function* (input) {
-      return yield* (yield* changelistsIn("list", input.cwd)).list(input);
+      return yield* (yield* workspaceIn("list", input.cwd)).changelists.list(input);
     }),
     run: Effect.fn("WorkspaceChangelists.run")(function* (input, beforeWrite = () => Effect.void) {
-      const changelists = yield* changelistsIn(input.action.type, input.cwd);
+      const { changelists, root } = yield* workspaceIn(input.action.type, input.cwd);
       const { action } = input;
-      const write: VcsDriver.VcsWorkspaceWrite = (root, effect) => {
-        const checked = Effect.andThen(beforeWrite(root), effect);
-        // Holds off turns that would start anywhere in the workspace meanwhile.
-        return changelistActionRewritesFiles(action)
-          ? withCheckpointRestoreReservation(fileSystem, path, root, checked)
-          : checked;
-      };
+      let isStarted = false;
+      const write: VcsDriver.VcsWorkspaceWrite = (root, effect) =>
+        Effect.andThen(
+          beforeWrite(root),
+          Effect.suspend(() => {
+            isStarted = true;
+            return effect;
+          }),
+        );
       const run =
         action.type === "requestReview"
           ? requestReview(changelists, { ...input, action }, write)
           : changelists.run(input, write);
       if (input.confirm === undefined && changelistActionNeedsPreview(input.action))
         return yield* run;
-      const guarded = withGitCheckoutLease(input.cwd, run).pipe(
+      const leased = withGitCheckoutLease(input.cwd, run);
+      // Holds off turns that would start anywhere in the workspace meanwhile. A starting turn
+      // reserves before it takes the lease, so the other way round the two wait for each other.
+      const reserved = changelistActionRewritesFiles(action)
+        ? withCheckpointRestoreReservation(fileSystem, path, root, leased)
+        : leased;
+      const guarded = reserved.pipe(
         // A command can fail after it changed some of the files.
         Effect.ensuring(statuses.refreshLocalStatus(input.cwd).pipe(Effect.ignoreCause)),
       );
-      return yield* action.type === "sync"
-        ? guarded
-        : Effect.flatMap(Effect.forkDetach(guarded), Fiber.join);
+      if (action.type === "sync") return yield* guarded;
+      // What has begun is finished without its caller; what still waits is dropped with it.
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.flatMap(Effect.forkDetach(restore(guarded)), (fiber) =>
+          restore(Fiber.join(fiber)).pipe(
+            Effect.onInterrupt(() =>
+              Effect.suspend(() => (isStarted ? Effect.void : Fiber.interrupt(fiber))),
+            ),
+          ),
+        ),
+      );
     }),
   });
 });

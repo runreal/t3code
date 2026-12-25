@@ -1,7 +1,11 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import type { SwarmClient } from "@rip4/swarm";
-import type { ChangelistAction, ChangelistRunInput } from "@t3tools/contracts/changelists";
+import {
+  type ChangelistAction,
+  ChangelistError,
+  type ChangelistRunInput,
+} from "@t3tools/contracts/changelists";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -83,13 +87,20 @@ const setUp = (options: {
         return { _tag: "Done" as const, ...files, change: 8 };
       }),
   };
+  let isAllowed = () => true;
+  const guard: VcsDriver.VcsWorkspaceWrite = (_root, write) =>
+    Effect.suspend(() =>
+      isAllowed()
+        ? Effect.void
+        : new ChangelistError({ operation: "test", cwd: "/ws", detail: "Stopped." }),
+    ).pipe(Effect.andThen(write));
   const run = (action: RequestReview, confirm?: string) =>
     SwarmReviewRequests.make.pipe(
       Effect.flatMap((request) =>
         request(
           changelists,
           { cwd: "/ws", action, ...(confirm === undefined ? {} : { confirm }) },
-          (_root, write) => write,
+          guard,
         ),
       ),
       Effect.provide(
@@ -116,6 +127,9 @@ const setUp = (options: {
     log,
     run,
     confirmOf,
+    allowWhile: (check: () => boolean) => {
+      isAllowed = check;
+    },
     editFile: () => {
       shelfToken = "shelf-2";
     },
@@ -194,5 +208,17 @@ it.live("uses the shelf of a changelist without open files", () =>
       review: { id: 12, state: "needsReview" },
     });
     assert.include((yield* Effect.flip(reviewed.run(action))).message, "no open files to add");
+  }),
+);
+
+it.live("does not publish a shelf once the caller may no longer go on", () =>
+  Effect.gen(function* () {
+    const { log, run, confirmOf, allowWhile } = setUp({});
+    const action = { type: "requestReview", change: 8 } as const;
+    const { confirm } = yield* confirmOf(action);
+    allowWhile(() => !log.some((entry) => entry.startsWith("shelve")));
+    const error = yield* Effect.flip(run(action, confirm));
+    assert.strictEqual(error.message, "Stopped.");
+    assert.isFalse(log.some((entry) => entry.startsWith("create")));
   }),
 );

@@ -706,6 +706,7 @@ function withRateLimitBackoff(
       : { unavailableRequirement: api.unavailableRequirement }),
     ...(api.repositoryKey === undefined ? {} : { repositoryKey: api.repositoryKey }),
     ...(api.credentialScope === undefined ? {} : { credentialScope: api.credentialScope }),
+    ...(api.scopesByFolder === undefined ? {} : { scopesByFolder: api.scopesByFolder }),
     ...(api.servesHost === undefined ? {} : { servesHost: api.servesHost }),
     ...(api.readsPublicHostWithoutCheckout === undefined
       ? {}
@@ -1726,8 +1727,9 @@ const make = Effect.gen(function* () {
           );
           const { host, api, credentialScope: scope } = forAccount[0]!;
           // Include deduplicated checkouts too; one unreadable worktree must not mark the whole host signed out.
+          const ownRoots = forAccount.map(({ project }) => project.workspaceRoot);
           const roots =
-            viewerRoots.get(host) ?? forAccount.map(({ project }) => project.workspaceRoot);
+            api.scopesByFolder === true ? ownRoots : (viewerRoots.get(host) ?? ownRoots);
           // A scoped provider names the account of the repository it is asked about.
           const repository =
             scope === "" ? null : forAccount.map((project) => project.repository).toSorted()[0]!;
@@ -4540,9 +4542,11 @@ const make = Effect.gen(function* () {
     if (wanted === undefined) return Effect.succeed(input);
     return read(input).pipe(
       Effect.flatMap(({ commits }) => {
-        const listed = /^[0-9a-f]{7,64}$/.test(wanted)
-          ? commits.filter((commit) => commit.oid.toLowerCase().startsWith(wanted))
-          : [];
+        const isShortened = /^[0-9a-f]{7,64}$/.test(wanted);
+        // A review server's versions are listed as commits too, and have short names of their own.
+        const listed = commits.filter(({ oid }) =>
+          isShortened ? oid.toLowerCase().startsWith(wanted) : oid.toLowerCase() === wanted,
+        );
         const [commit] = listed;
         return commit !== undefined && listed.length === 1
           ? Effect.succeed({ ...input, commit: commit.oid })

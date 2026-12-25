@@ -1485,6 +1485,7 @@ export function PullRequestDetailPanel({
         baseBranch: detail.baseBranch,
         state: detail.state,
         isDraft: detail.isDraft,
+        provider: detail.provider,
         comment: selection.comment,
         request: selection.request,
       }),
@@ -1511,15 +1512,18 @@ export function PullRequestDetailPanel({
     );
     if (comment === null) return;
     const store = useComposerDraftStore.getState();
-    const reference = buildPullRequestContext({
-      number: detail.number,
-      title: detail.title,
-      url: detail.url,
-      headBranch: detail.headBranch,
-      baseBranch: detail.baseBranch,
-      state: detail.state,
-      isDraft: detail.isDraft,
-    });
+    const reference = buildPullRequestContext(
+      {
+        number: detail.number,
+        title: detail.title,
+        url: detail.url,
+        headBranch: detail.headBranch,
+        baseBranch: detail.baseBranch,
+        state: detail.state,
+        isDraft: detail.isDraft,
+      },
+      detail.provider,
+    );
     const hasReference = (store.getComposerDraft(attachTarget)?.reviewComments ?? []).some(
       (existing) => existing.pullRequest?.url === detail.url,
     );
@@ -1546,6 +1550,7 @@ export function PullRequestDetailPanel({
         baseBranch: detail.baseBranch,
         state: detail.state,
         isDraft: detail.isDraft,
+        provider: detail.provider,
         finding,
         inThisThread: attachTarget !== null,
       }),
@@ -1573,6 +1578,7 @@ export function PullRequestDetailPanel({
         baseBranch: detail.baseBranch,
         state: detail.state,
         isDraft: detail.isDraft,
+        provider: detail.provider,
         reviewThreads: loadedActivity.reviewThreads,
         comments: loadedActivity.comments,
         checks: checksStale ? [] : detail.checks,

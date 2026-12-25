@@ -1,4 +1,6 @@
 import type { PullRequestComment, PullRequestReviewThread } from "@t3tools/contracts/pullRequest";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { mSource } from "gt-react";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -6,6 +8,7 @@ import {
   isSwarmReview,
   openTaskCount,
   swarmConversations,
+  swarmReviewReference,
   swarmReviewState,
   swarmVotes,
 } from "./swarmReview.logic";
@@ -43,8 +46,28 @@ it("tells Swarm reviews from pull requests", () => {
   const repository = "swarm/reviews";
   expect(isSwarmReview({ repository, host: "reviews.example.com" })).toBe(true);
   expect(isSwarmReview({ repository, host: "github.com" })).toBe(false);
+  expect(isSwarmReview({ repository, host: "reviews.example.com" }, "swarm")).toBe(true);
+  expect(isSwarmReview({ repository, host: "code.example.com" }, "unknown")).toBe(false);
   const url = "https://github.com/swarm/reviews/pull/7";
   expect(isSwarmReview({ repository, url })).toBe(false);
+});
+
+it("names a review the same way wherever it is opened from", () => {
+  const target = { projectId: ProjectId.make("p1"), number: 7 };
+  const provider = SourceControlProviderKind.make("swarm");
+  const fromPanel = swarmReviewReference(target, {
+    canonicalKey: "swarm.example.com/swarm/reviews",
+    locator: {
+      source: "git-remote",
+      remoteName: "swarm",
+      remoteUrl: "https://swarm.example.com/swarm/reviews",
+    },
+    webUrl: "https://swarm.example.com/reviews",
+    provider,
+  });
+  const fromLink = swarmReviewReference({ ...target, host: "Swarm.example.com" }, null);
+  expect(JSON.stringify(fromPanel)).toBe(JSON.stringify(fromLink));
+  expect(fromPanel.host).toBe("swarm.example.com");
 });
 
 describe("swarmReviewState", () => {

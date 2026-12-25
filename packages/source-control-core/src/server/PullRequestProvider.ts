@@ -447,6 +447,9 @@ export interface PullRequestProviderApi {
     readonly cwd?: string;
   }) => Effect.Effect<string>;
 
+  /** The folder alone decides the `credentialScope`, so another one cannot answer for its viewer. */
+  readonly scopesByFolder?: boolean;
+
   /** `repository` picks the account for a host with a `credentialScope`. */
   readonly getViewer: (input: {
     readonly cwd: string;

@@ -162,10 +162,13 @@ export const make = Effect.gen(function* () {
         cause,
       );
     const { reviewers } = action;
+    // Shelving can take long, and the permission to go on can end meanwhile.
+    const publish = <A>(request: Effect.Effect<A, SwarmError>) =>
+      write(swarm.workspace.root, request.pipe(Effect.mapError(afterShelving)));
     const id =
       review?.id ??
-      (yield* swarm
-        .run("requestReview", (client, signal) =>
+      (yield* publish(
+        swarm.run("requestReview", (client, signal) =>
           client.create(
             number,
             {
@@ -174,17 +177,19 @@ export const make = Effect.gen(function* () {
             },
             signal,
           ),
-        )
-        .pipe(Effect.mapError(afterShelving))).id;
+        ),
+      )).id;
     const warnings = [...(shelved?.warnings ?? [])];
     if (review !== undefined && reviewers !== undefined) {
-      yield* swarm
-        .run("addReviewers", (client, signal) => client.appendReviewers(id, reviewers, signal))
-        .pipe(
-          Effect.catch((cause) =>
-            Effect.sync(() => warnings.push(`Reviewers were not added: ${cause.message}`)),
-          ),
-        );
+      yield* publish(
+        swarm.run("addReviewers", (client, signal) =>
+          client.appendReviewers(id, reviewers, signal),
+        ),
+      ).pipe(
+        Effect.catch((cause) =>
+          Effect.sync(() => warnings.push(`Reviewers were not added: ${cause.message}`)),
+        ),
+      );
     }
 
     const versions = review?.versions.length ?? 0;

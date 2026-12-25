@@ -59,6 +59,8 @@ const CheckpointState = Schema.Struct({
   change: Schema.Number,
   /** Whose revisions the entries name; absent from an earlier version. */
   server: Schema.optionalKey(Schema.String),
+  /** Two spellings of a name are one file; absent from an earlier version. */
+  ignoresCase: Schema.optionalKey(Schema.Boolean),
   entries: Schema.Array(CheckpointEntry),
 });
 type CheckpointState = typeof CheckpointState.Type;
@@ -84,13 +86,16 @@ export const checkpointRepositoryPath = Effect.fn("PerforceCheckpoints.checkpoin
 /** Pairs two checkpoints. A file only one of them holds was as the depot has it in the other. */
 function pairCheckpoints(
   from: Pick<CheckpointState, "takenAt" | "entries">,
-  to: Pick<CheckpointState, "entries">,
+  to: Pick<CheckpointState, "entries" | "ignoresCase">,
 ): ReadonlyArray<ContentDiffStore.ContentChange> {
-  const before = new Map(from.entries.map((entry) => [entry.path, entry]));
-  const after = new Map(to.entries.map((entry) => [entry.path, entry]));
-  return [...new Set([...before.keys(), ...after.keys()])].map((path) => {
-    const old = before.get(path);
-    const now = after.get(path);
+  const key = (name: string) =>
+    WorkspaceFiles.nameKey({ ignoresCase: to.ignoresCase ?? false }, name);
+  const before = new Map(from.entries.map((entry) => [key(entry.path), entry]));
+  const after = new Map(to.entries.map((entry) => [key(entry.path), entry]));
+  return [...new Set([...before.keys(), ...after.keys()])].map((name) => {
+    const old = before.get(name);
+    const now = after.get(name);
+    const { path } = (now ?? old)!;
     if (old !== undefined) return { path, before: old.local, after: now ? now.local : old.base };
     // `p4 edit` alone leaves the time as it was, so the content is what the turn started with.
     const isOnlyOpened =
@@ -168,13 +173,18 @@ export const make = Effect.fn("PerforceCheckpoints.make")(function* () {
         String(change + 1),
       ]),
     );
-    const first = new Map<string, { baseKey: string | null; type: string; isDeleted: boolean }>();
+    const first = new Map<
+      string,
+      { depotFile: string; baseKey: string | null; type: string; isDeleted: boolean }
+    >();
     // Newest first. A file submitted twice started as the first of them found it.
     for (const { change: number } of changes) {
       const { files } = yield* workspace.run("describe", (p4) => p4.describe(Number(number)));
       for (const { depotFile, action, rev, type } of files) {
-        const latest = first.get(depotFile);
-        first.set(depotFile, {
+        const key = WorkspaceFiles.nameKey(workspace, depotFile);
+        const latest = first.get(key);
+        first.set(key, {
+          depotFile,
           baseKey:
             WorkspaceFiles.isAdd(action) || typeof rev !== "number" || rev < 2
               ? null
@@ -184,15 +194,15 @@ export const make = Effect.fn("PerforceCheckpoints.make")(function* () {
         });
       }
     }
-    const submitted = [...first].slice(0, MAX_SUBMITTED_FILES);
+    const submitted = [...first.values()].slice(0, MAX_SUBMITTED_FILES);
     if (submitted.length === 0) return [];
     const { where } = loadP4();
     const mappings = yield* Effect.forEach(
-      WorkspaceFiles.batches(submitted.map(([depotFile]) => depotFile)),
+      WorkspaceFiles.batches(submitted.map(({ depotFile }) => depotFile)),
       (batch) => workspace.run("where", (p4) => where(p4, batch)),
     );
     return mappings.flat().flatMap((mapping): ReadonlyArray<WorkspaceFiles.WorkspaceFile> => {
-      const file = first.get(mapping.depotFile);
+      const file = first.get(WorkspaceFiles.nameKey(workspace, mapping.depotFile));
       const name = WorkspaceFiles.workspaceRelativePath(mapping.clientFile, workspace.name);
       return mapping.excluded || file === undefined || name === null
         ? []
@@ -279,7 +289,8 @@ export const make = Effect.fn("PerforceCheckpoints.make")(function* () {
       folder === "" ? name : `${folder}/${name}`,
     );
     const isCovered = (name: string) =>
-      isInside(folder, name) && !excluded.some((other) => isInside(other, name));
+      isInside(key(folder), key(name)) &&
+      !excluded.some((other) => isInside(key(other), key(name)));
 
     // Read before the files, so that a change submitted meanwhile is the next turn's too.
     const [newest] = yield* workspace.run("changes", (p4) =>
@@ -335,6 +346,7 @@ export const make = Effect.fn("PerforceCheckpoints.make")(function* () {
       hasLooseFiles: loose?.isComplete ?? false,
       change,
       server: workspace.server ?? "",
+      ignoresCase: workspace.ignoresCase,
       entries: listed.map(({ path: name, baseKey, isUnread }, index): CheckpointEntry => ({
         path: name,
         baseKey,
@@ -381,6 +393,9 @@ export const make = Effect.fn("PerforceCheckpoints.make")(function* () {
         input.cwd,
         Effect.fnUntraced(function* (opened) {
           const { store, reader } = opened;
+          // Storage cleanup deletes contents that no checkpoint holds any more, so only what the
+          // previous checkpoint holds is known to be there.
+          reader.forget();
           const previousCommit =
             input.previousCheckpointRef === undefined
               ? null
@@ -403,7 +418,6 @@ export const make = Effect.fn("PerforceCheckpoints.make")(function* () {
           // After a turn nobody waits for the capture, unlike a thread's first one.
           if (state.takenAt - opened.cleanedAt > CLEANUP_INTERVAL_MS) {
             opened.cleanedAt = state.takenAt;
-            reader.forget();
             yield* store.collectGarbage.pipe(
               Effect.catch((cause) =>
                 Effect.logWarning("Perforce checkpoint cleanup failed", { cause }),

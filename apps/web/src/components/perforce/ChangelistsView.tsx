@@ -357,6 +357,7 @@ export function ChangelistsView(props: {
 
   // A second click can come before the first one has disabled the button.
   const running = useRef(false);
+  const content = useRef<HTMLDivElement | null>(null);
   const perform = async (action: ChangelistAction, confirm?: string) => {
     if (running.current) return;
     running.current = true;
@@ -382,6 +383,8 @@ export function ChangelistsView(props: {
     // The description stays until it is used, to go back to from the preview.
     if (result.value._tag === "Preview") {
       setPreview(result.value);
+      // The button that was pressed is gone, and the keyboard's place with it.
+      content.current?.focus();
       return;
     }
     setDraft(null);
@@ -418,6 +421,7 @@ export function ChangelistsView(props: {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div
+        ref={content}
         tabIndex={-1}
         data-workspace-focus-default
         className="min-h-0 flex-1 overflow-y-auto p-4 outline-none"

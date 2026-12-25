@@ -35,8 +35,10 @@ const make = Effect.gen(function* () {
       function* ({ cwd, reference }) {
         const { host, baseUrl } = yield* connections.open(cwd);
         const reviews = `${baseUrl}/reviews/`;
-        const isUrl = parseUrl(reference) !== null;
-        if (isUrl && !reference.startsWith(reviews)) {
+        const url = parseUrl(reference);
+        // As the URL parser spells it, which lowers the host and drops a default port.
+        const page = url === null ? null : `${url.origin}${url.pathname}`;
+        if (page !== null && !page.startsWith(reviews)) {
           return yield* new SwarmError({
             operation: "getChangeRequest",
             reason: "not-found",
@@ -44,7 +46,9 @@ const make = Effect.gen(function* () {
           });
         }
         const number = Number(
-          isUrl ? /^\d+/u.exec(reference.slice(reviews.length))?.[0] : reference.replace(/^#/u, ""),
+          page === null
+            ? reference.replace(/^#/u, "")
+            : /^(\d+)(?:\/|$)/u.exec(page.slice(reviews.length))?.[1],
         );
         if (!Number.isSafeInteger(number) || number < 1) {
           return yield* unsupported("getChangeRequest")({ cwd });

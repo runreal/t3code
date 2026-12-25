@@ -25,6 +25,7 @@ import {
   type RightPanelSurface,
   useRightPanelStore,
 } from "../../rightPanelStore";
+import { useProject } from "../../state/entities";
 import {
   PersistentThreadTerminalPanel,
   type PersistentThreadTerminalPanelProps,
@@ -254,6 +255,15 @@ function FilePanel(
 function SelectedSurface(props: RightPanelSurfaceContentProps) {
   const { surface, threadRef, visible, onCloseSurface } = props;
   const gt = useGT();
+  const reviewProvider = useProject(
+    surface?.kind === "pull-request"
+      ? {
+          environmentId:
+            (surface.environmentId as EnvironmentId | undefined) ?? props.environmentId,
+          projectId: surface.projectId as ProjectId,
+        }
+      : null,
+  )?.repositoryIdentity?.provider;
   if (surface === null) return null;
   switch (surface.kind) {
     case "preview":
@@ -302,7 +312,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
           />
         );
       }
-      if (isSwarmReview(surface)) {
+      if (isSwarmReview(surface, reviewProvider)) {
         return (
           <Suspense fallback={null}>
             <SwarmReviewPanel

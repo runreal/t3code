@@ -309,9 +309,9 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
   // Absent while its flag is off; Git folders then cost no further lookup.
   const hasPerforce = yield* Effect.cached(Effect.isSuccess(registry.get("perforce")));
   /** Git would answer for a repository around such a workspace. */
-  const unlessPerforce = Effect.fn("GitWorkflowService.unlessPerforce")(function* <A>(
+  const unlessPerforce = Effect.fn("GitWorkflowService.unlessPerforce")(function* <A, E = never>(
     cwd: string,
-    read: Effect.Effect<A | null>,
+    read: Effect.Effect<A | null, E>,
   ) {
     if (!(yield* hasPerforce)) return yield* read;
     const handle = yield* registry.detect({ cwd }).pipe(Effect.orElseSucceed(() => null));
@@ -473,8 +473,11 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
       });
     }),
     upstreamDivergence: Effect.fn("GitWorkflowService.upstreamDivergence")(function* (cwd) {
-      const details = yield* git.statusDetailsRemote(cwd, { refreshUpstream: false });
-      return details.hasUpstream && details.branch !== null
+      const details = yield* unlessPerforce(
+        cwd,
+        git.statusDetailsRemote(cwd, { refreshUpstream: false }),
+      );
+      return details !== null && details.hasUpstream && details.branch !== null
         ? {
             refName: details.branch,
             aheadCount: details.aheadCount,

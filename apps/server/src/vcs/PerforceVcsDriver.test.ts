@@ -14,6 +14,7 @@ import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
+import * as PerforceCheckpoints from "./PerforceCheckpoints.ts";
 import * as PerforceConnections from "./PerforceConnections.ts";
 import { findLooseFiles } from "./perforceLooseFiles.ts";
 import * as PerforceVcsDriver from "./PerforceVcsDriver.ts";
@@ -400,6 +401,26 @@ it.live("a turn's diff has what the turn changed, open in Perforce or not", () =
       });
       assert.include(patch, "@@ -1,2 +1,3 @@\n one\n two\n+three\n");
       assert.notInclude(patch, "new.txt");
+
+      // Storage cleanup deletes the contents of a thread that is gone; the next one starts anew.
+      state.opened = [["edited.txt", "edit", "1"]];
+      // Its contents are those of the revision that has to be read again.
+      yield* fileSystem.chmod(path.join(root, "opened.txt"), 0o444);
+      yield* capture(3);
+      yield* checkpoints.deleteCheckpointRefs({
+        cwd: root,
+        checkpointRefs: [ref(0), ref(2), ref(3)],
+      });
+      const { stateDir } = yield* ServerConfig.ServerConfig;
+      const { run } = yield* VcsProcess.VcsProcess;
+      yield* run({
+        operation: "test.collect",
+        command: "git",
+        args: ["gc", "--quiet", "--prune=now"],
+        cwd: yield* PerforceCheckpoints.checkpointRepositoryPath(stateDir, root),
+      });
+      const again = CheckpointRef.make("refs/t3/test/again");
+      assert.isNull(yield* checkpoints.captureCheckpoint({ cwd: root, checkpointRef: again }));
     }).pipe(Effect.provide(layerDriver(fakeWorkspace(root, state))));
   }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
 );
@@ -565,6 +586,63 @@ it.live("a rule for some names does not hide the folders beside them", () =>
   }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
 );
 
+it.live("a server that ignores case can spell a project's folder its own way", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* makeWorkspace;
+    const cwd = path.join(root, "Source");
+    yield* fileSystem.makeDirectory(cwd);
+    yield* fileSystem.makeDirectory(path.join(root, "source"), { recursive: true });
+    const file = path.join(root, "source", "a.txt");
+    yield* fileSystem.writeFileString(file, "one\ntwo\n");
+    const base = fakeWorkspace(root, {
+      opened: [["source/a.txt", "edit", "1"]],
+      synced: [],
+      submitted: [],
+    });
+    const transport: Transport = {
+      ...base,
+      async *run(command, args, options) {
+        for await (const output of base.run(command, args, options)) {
+          yield command === "info" && output.kind === "stat"
+            ? stat({ ...(output.record as Record<string, string>), caseHandling: "insensitive" })
+            : output;
+        }
+      },
+      with: () => transport,
+    };
+    yield* Effect.gen(function* () {
+      const { checkpoints } = yield* PerforceVcsDriver.makeVcsDriver();
+      const [from, to] = [CheckpointRef.make("refs/t3/a"), CheckpointRef.make("refs/t3/b")];
+      yield* checkpoints.captureCheckpoint({ cwd, checkpointRef: from });
+      yield* fileSystem.writeFileString(file, "one\nTWO!\n");
+      yield* checkpoints.captureCheckpoint({
+        cwd,
+        checkpointRef: to,
+        previousCheckpointRef: from,
+      });
+      const numstat = yield* checkpoints.diffCheckpoints({
+        cwd,
+        fromCheckpointRef: from,
+        toCheckpointRef: to,
+        ignoreWhitespace: false,
+        format: "numstat",
+      });
+      assert.deepEqual(numstat.split("\0").filter(Boolean), ["1\t1\tsource/a.txt"]);
+    }).pipe(Effect.provide(layerDriver(transport)));
+  }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
+);
+
+it("reads only text files for their contents", () => {
+  assert.deepEqual(
+    ["text", "text+k", "utf16", "symlink", "symlink+x", "binary+l", "ctempobj"].filter(
+      WorkspaceFiles.isBinary,
+    ),
+    ["symlink", "symlink+x", "binary+l", "ctempobj"],
+  );
+});
+
 it.live("a ticket is not found by what a server claims that only the folder names", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -612,5 +690,18 @@ it.live("a ticket is not found by what a server claims that only the folder name
     assert.strictEqual(yield* ticketWith({}, "P4PORT=evil:1666\n"), undefined);
     assert.strictEqual(yield* ticketWith({}, "P4PORT=rogue:1666\n"), rogue);
     assert.strictEqual(yield* ticketWith({ P4PORT: "proxy:1666" }, "P4PORT=proxy:1666\n"), corp);
+    // An empty entry, or the default name, is the folder's choice as well.
+    assert.strictEqual(yield* ticketWith({ P4PORT: "proxy:1666" }, "P4PORT=\n"), undefined);
+    assert.strictEqual(yield* ticketWith({}, "P4PORT=perforce:1666\n"), undefined);
+    // Neither may a folder drop the encryption, nor say which certificate to trust.
+    const secure = { P4PORT: "ssl:corp:1666" };
+    assert.strictEqual(yield* ticketWith(secure, null), corp);
+    assert.strictEqual(yield* ticketWith(secure, "P4PORT=corp:1666\n"), undefined);
+    assert.strictEqual(yield* ticketWith(secure, "P4TRUST=trust\n"), undefined);
+    // Perforce would run this as a command.
+    const command = "rsh:touch pwned";
+    const refused = yield* Effect.flip(ticketWith({}, `P4PORT=${command}\n`));
+    assert.include(refused.message, "could not complete");
+    assert.strictEqual(yield* ticketWith({ P4PORT: command }, null), corp);
   }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
 );

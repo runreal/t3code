@@ -13,6 +13,7 @@ import { textDirection } from "~/textDirection";
 import {
   PullRequestCheckStatusIcon,
   PullRequestMetaLine,
+  pullRequestCheckStatusLabel,
 } from "../pullRequest/pullRequestPresentation";
 import { RelativeTime } from "../RelativeTime";
 import { Alert, AlertDescription } from "../ui/alert";
@@ -89,7 +90,15 @@ function ReviewRow(props: { entry: PullRequestListEntry; onSelect: () => void })
             {entry.title}
           </span>
           {entry.checksState ? (
-            <PullRequestCheckStatusIcon status={CHECKS[entry.checksState]} />
+            <>
+              <PullRequestCheckStatusIcon status={CHECKS[entry.checksState]} />
+              <span className="sr-only">
+                {pullRequestCheckStatusLabel(
+                  { status: CHECKS[entry.checksState], url: null },
+                  messages,
+                )}
+              </span>
+            </>
           ) : null}
           <Badge size="sm" variant={state.variant}>
             {messages(state.label)}

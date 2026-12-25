@@ -208,7 +208,6 @@ function SwarmReviewComposer(props: {
             <Button
               size="xs"
               variant={vote === "up" ? "secondary" : "outline"}
-              aria-pressed={vote === "up"}
               disabled={isSending}
               onClick={() => void send("approve")}
             >
@@ -220,7 +219,6 @@ function SwarmReviewComposer(props: {
             <Button
               size="xs"
               variant={vote === "down" ? "secondary" : "outline"}
-              aria-pressed={vote === "down"}
               disabled={isSending}
               onClick={() => void send("request-changes")}
             >
@@ -516,6 +514,12 @@ export function SwarmReviewPanel(props: {
     detailQuery.isPending ? undefined : detail?.headSha,
   );
   if (seen !== storedSeen) setSeen(seen);
+  // Set while the newest version is read, which is on screen only once it came.
+  const [isAdopting, setIsAdopting] = useState(false);
+  if (isAdopting && !detailQuery.isPending) {
+    setIsAdopting(false);
+    if (detailQuery.error === null) setSeen({ key: String(number), sha: detail?.headSha });
+  }
   const shownVersion = seen.sha ?? detail?.headSha;
 
   const { refresh: refreshDetail } = detailQuery;
@@ -536,8 +540,9 @@ export function SwarmReviewPanel(props: {
       return;
     }
     if (filesOpened) setRefreshToken((token) => token + 1);
+    setVersion(null);
     refreshSwarmReview(environmentId, reference);
-    setSeen({ key: String(number), sha: detail?.headSha });
+    setIsAdopting(true);
   };
   useLiveRefresh(refresh, { key: `swarm-review:${environmentId}:${projectId}:${number}` });
 
@@ -621,7 +626,9 @@ export function SwarmReviewPanel(props: {
       (existing) => existing.pullRequest?.url === detail.url,
     );
     if (!isNamed) {
-      store.addReviewComment(target, buildPullRequestContext(metadata), { insertAtCaret: false });
+      store.addReviewComment(target, buildPullRequestContext(metadata, detail.provider), {
+        insertAtCaret: false,
+      });
     }
     store.addReviewComment(target, comment, { insertAtCaret: false });
     added();
@@ -629,7 +636,12 @@ export function SwarmReviewPanel(props: {
   const addSelection = ({ comment, request }: PullRequestAgentSelectionInput) => {
     writeHandoffToComposer(
       props.composerDraftTarget,
-      buildAddSelectionToAgentHandoff({ ...metadata, comment, request }),
+      buildAddSelectionToAgentHandoff({
+        ...metadata,
+        provider: detail.provider,
+        comment,
+        request,
+      }),
     );
     added();
   };
@@ -658,10 +670,8 @@ export function SwarmReviewPanel(props: {
     if (next === "files" && !filesOpened) {
       // The files come from the newest version, so that is the one on screen from here on. An
       // earlier visit can have left the diff of the version before.
-      appAtomRegistry.refresh(
-        pullRequestEnvironment.diff({ environmentId, input: { ...reference } }),
-      );
-      setSeen({ key: String(number), sha: detail.headSha });
+      refreshSwarmReview(environmentId, reference);
+      setIsAdopting(true);
       setFilesOpened(true);
     }
     setTab(next);
@@ -799,7 +809,8 @@ export function SwarmReviewPanel(props: {
           )}
         </div>
       </header>
-      {detail.headSha !== undefined &&
+      {!isAdopting &&
+      detail.headSha !== undefined &&
       shownVersion !== undefined &&
       detail.headSha !== shownVersion ? (
         <div className="shrink-0 px-4 py-2">

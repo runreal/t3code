@@ -18,7 +18,7 @@ import {
 } from "../../../sourceControl/threadPullRequests.ts";
 import * as WorkspaceChangelists from "../../../vcs/WorkspaceChangelists.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { assertFullAccess, readThread, unavailable } from "../../threadAccess.ts";
+import { assertFullAccess, assertLiveCaller, readThread, unavailable } from "../../threadAccess.ts";
 import { ChangelistsToolkit } from "./tools.ts";
 
 // The counts say how many there are; a model does not need a thousand paths.
@@ -107,6 +107,8 @@ export const layer = McpToolAccess.toLayer(ChangelistsToolkit, {
       // The wait for other work can be long, and the user can change the thread's access meanwhile.
       const beforeWrite = () =>
         readThread().pipe(
+          // The write is not stopped with the turn that asked for it.
+          Effect.tap(assertLiveCaller),
           Effect.flatMap((current) => assertAllowed(current, input)),
           Effect.mapError(
             (cause) =>

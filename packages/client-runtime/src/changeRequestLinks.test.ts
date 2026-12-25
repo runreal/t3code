@@ -60,6 +60,42 @@ describe("resolveChangeRequestLinkTarget", () => {
   const loaded = () => true;
   const url = "https://github.com/acme/app/pull/7";
 
+  it("opens a review on a server that only its project tells is one", () => {
+    const depot = {
+      id: ProjectId.make("depot"),
+      environmentId: local,
+      repositoryIdentity: {
+        canonicalKey: "code.example.com:8443/swarm/reviews",
+        provider: SourceControlProviderKind.make("swarm"),
+        displayName: "swarm/reviews",
+        owner: "swarm",
+        name: "reviews",
+        webUrl: "https://code.example.com:8443/reviews",
+        locator: {
+          source: "git-remote",
+          remoteName: "swarm",
+          remoteUrl: "https://code.example.com:8443/swarm/reviews",
+        },
+      } satisfies RepositoryIdentity,
+    };
+    const open = (link: string) =>
+      resolveChangeRequestLinkTarget({
+        url: link,
+        projects: [sibling, depot],
+        configLoaded: loaded,
+        environmentId: local,
+        lendHostProject: false,
+      });
+    expect(open("https://code.example.com:8443/reviews/12#files")).toEqual({
+      project: depot,
+      host: "code.example.com:8443",
+      repository: "swarm/reviews",
+      number: 12,
+    });
+    expect(open("https://code.example.com:8443/reviews/12abc")).toBeNull();
+    expect(open("https://other.example.com/reviews/12")).toBeNull();
+  });
+
   it("opens a mirror's link in its own environment under a project on the link's host", () => {
     expect(
       resolveChangeRequestLinkTarget({

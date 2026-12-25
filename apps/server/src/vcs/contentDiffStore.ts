@@ -253,9 +253,11 @@ export const make = Effect.fn("contentDiffStore.make")(function* (options: {
     resolveCommit,
     deleteRefs,
     /** Drops contents that no ref keeps. The caller must not hold an id from before. */
-    collectGarbage: git("collectGarbage", ["gc", "--quiet", "--prune=now"], {
-      timeoutMs: 120_000,
-    }).pipe(Effect.asVoid),
+    collectGarbage: Effect.suspend(() =>
+      isCreated
+        ? git("collectGarbage", ["gc", "--quiet", "--prune=now"], { timeoutMs: 120_000 })
+        : Effect.void,
+    ).pipe(Effect.asVoid),
     /** The compared files as `git diff` prints them, for readers of Git's own output. */
     diff: (
       trees: ContentTrees,
@@ -340,6 +342,7 @@ export const makeCollector = Effect.fn("contentDiffStore.makeCollector")(functio
   forget: Effect.Effect<void>,
 ) {
   const users = yield* Semaphore.make(EVERYBODY);
+  const scope = yield* Effect.scope;
   let collectedAt = yield* Clock.currentTimeMillis;
   const collect = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
@@ -352,7 +355,8 @@ export const makeCollector = Effect.fn("contentDiffStore.makeCollector")(functio
     );
   }).pipe(Effect.catchCause((cause) => Effect.logWarning("Diff store cleanup failed", { cause })));
   return {
+    // Apart from the reader: stopped with it, Git's own children could go on deleting.
     use: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-      Effect.tap(users.withPermits(1)(effect), () => collect),
+      Effect.tap(users.withPermits(1)(effect), () => Effect.forkIn(collect, scope)),
   };
 });

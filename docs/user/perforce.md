@@ -102,7 +102,7 @@ A changelist cannot be submitted while it has a shelf. Delete the shelf first, w
 1. An administrator sets the `P4.Swarm.URL` property on the Perforce server, as for P4V. The address must use HTTPS.
 2. On the machine that runs T3 Code, sign in with `p4 login -a`. Swarm runs on another machine, so it needs a ticket that works on every host.
 
-T3 Code reads the ticket that `p4 login` saved and sends it only to that Swarm server. If only a P4CONFIG file in the project names the Perforce server, T3 Code looks for a ticket stored under exactly that address, since such a file can come from anyone. If Swarm then asks you to sign in although you did, name the server yourself with `p4 set P4PORT=<address>`. If Swarm uses a private certificate authority, set `NODE_EXTRA_CA_CERTS` to its certificate before you start the server.
+T3 Code reads the ticket that `p4 login` saved and sends it only to that Swarm server. If only a P4CONFIG file in the project names the Perforce server, T3 Code looks for a ticket stored under exactly that address, since such a file can come from anyone. It uses no ticket at all when that file turns off encryption for your own server or brings its own `P4TRUST` file, and it refuses a P4CONFIG file whose `P4PORT` starts with `rsh:`, which would run a command. If Swarm then asks you to sign in although you did, name the server yourself with `p4 set P4PORT=<address>`. If Swarm uses a private certificate authority, set `NODE_EXTRA_CA_CERTS` to its certificate before you start the server.
 
 Good to know:
 

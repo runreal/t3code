@@ -369,6 +369,50 @@ it.effect("lists a review server that hosts no repositories only when asked to",
   }),
 );
 
+it.effect("reads each folder's reviews as the account of that folder", () =>
+  Effect.gen(function* () {
+    const kind = SourceControlProviderKind.make("swarm");
+    const reviews = (id: string, workspaceRoot: string, host: string) => ({
+      ...project({ id, title: id, workspaceRoot }),
+      repositoryIdentity: {
+        canonicalKey: `${host}/swarm/reviews`,
+        locator: {
+          source: "git-remote" as const,
+          remoteName: "swarm",
+          remoteUrl: `https://${host}/swarm/reviews`,
+        },
+        webUrl: `https://${host}/reviews`,
+        displayName: "swarm/reviews",
+        provider: kind,
+        owner: "swarm",
+        name: "reviews",
+      },
+    });
+    const accountOf = (cwd: string) => cwd.split("/").at(-1)!;
+    const service = yield* makeService({
+      projects: [
+        reviews("p1", "/z/bob", "swarm.example.com"),
+        reviews("p2", "/a/alice", "swarm.example.com"),
+      ],
+      providers: [
+        fakePullRequestProvider(kind, {
+          scopesByFolder: true,
+          credentialScope: ({ cwd }) => Effect.succeed(accountOf(cwd!)),
+          getViewer: ({ cwd }) => Effect.succeed(accountOf(cwd)),
+          listChangeRequests: () =>
+            Effect.succeed({
+              items: [changeRequest(7, "2026-07-02T00:00:00Z")],
+              truncated: false,
+              continues: false,
+            }),
+        }),
+      ],
+    });
+    const { viewers } = yield* service.list({ state: "open", includeReviewServers: true });
+    assert.deepStrictEqual(viewers, { "swarm.example.com": "bob" });
+  }),
+);
+
 it.effect("lists GitHub Enterprise PRs for a stored unknown repository after host discovery", () =>
   Effect.gen(function* () {
     const service = yield* makeService({
@@ -3148,7 +3192,7 @@ it.effect("reads a commit's diff only for a commit the change request lists", ()
       projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
       providers: [
         fakePullRequestProvider(SourceControlProviderKind.make("github"), {
-          ...activityListing(listed, "b".repeat(40)),
+          ...activityListing(listed, "b".repeat(40), "v1", "v12"),
           getDiff: (input) =>
             Effect.sync(() => {
               read.push(input.commit);
@@ -3171,7 +3215,7 @@ it.effect("reads a commit's diff only for a commit the change request lists", ()
 
     // An agent read without commits must not replace the list used to authorize commit diffs.
     assert.deepStrictEqual((yield* service.activity(ref, "conversation")).commits, []);
-    for (const commit of ["c".repeat(40), "abcdef", "A".repeat(41), ""]) {
+    for (const commit of ["c".repeat(40), "abcdef", "A".repeat(41), "", "v", "v2"]) {
       const diff = yield* service.diff({ ...ref, commit }).pipe(Effect.flip);
       const contents = yield* service
         .diffFileContents({ ...ref, ...file, commit })
@@ -3184,6 +3228,10 @@ it.effect("reads a commit's diff only for a commit the change request lists", ()
     yield* service.diff({ ...ref, commit: "AAAAAAA" });
     yield* service.diffFileContents({ ...ref, ...file, commit: "aaaaaaa" });
     assert.deepStrictEqual(read, [listed, listed]);
+
+    // A review server's versions.
+    yield* service.diff({ ...ref, commit: "v1" });
+    assert.strictEqual(read.at(-1), "v1");
   }),
 );
 

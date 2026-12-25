@@ -136,6 +136,10 @@ export const readVersion = Effect.fn("swarmDiffs.readVersion")(function* (
     // A revision that the server no longer has shows as a change without content.
     return file.isUnread ? placeholder : (contents[key].get(file.depotFile) ?? placeholder);
   };
+  const isMissing = (file: (typeof files)[number]) =>
+    (["before", "after"] as const).some(
+      (key) => file[key] !== null && !contents[key].has(file.depotFile),
+    );
   const trees = yield* store.trees(
     files.map((file, index) => ({
       path: file.path,
@@ -144,11 +148,11 @@ export const readVersion = Effect.fn("swarmDiffs.readVersion")(function* (
     })),
   );
   return {
-    files: files.map(({ depotFile, path, isBinary, isUnread }) => ({
-      depotFile,
-      path,
-      isBinary,
-      isUnread,
+    files: files.map((file) => ({
+      depotFile: file.depotFile,
+      path: file.path,
+      isBinary: file.isBinary,
+      isUnread: file.isUnread || isMissing(file),
     })),
     trees,
     isPartial: list.limited || list.skipped > 0 || list.files.length > listed.length,

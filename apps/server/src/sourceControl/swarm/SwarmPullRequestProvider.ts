@@ -58,6 +58,13 @@ const PATCH_MAX_BYTES = 4 * 1024 * 1024;
 const FILE_MAX_BYTES = 1024 * 1024;
 /** Swarm shows an inline comment with the lines before it, and finds the line again by them. */
 const CONTEXT_LINES = 5;
+// What `SwarmClient.addComment` takes; it would refuse only once earlier comments are posted.
+const MAX_COMMENT_LENGTH = 65_536;
+const MAX_CONTEXT_LINE_LENGTH = 8_192;
+const MAX_CONTEXT_BYTES = 64 * 1024;
+const fitsSwarm = (content: ReadonlyArray<string>) =>
+  content.every((line) => line.length <= MAX_CONTEXT_LINE_LENGTH && !line.includes("\0")) &&
+  Buffer.byteLength(JSON.stringify(content)) <= MAX_CONTEXT_BYTES;
 
 type ReviewRef = ProviderRepositoryRef & { readonly number: number };
 
@@ -245,6 +252,12 @@ export const make = Effect.gen(function* () {
       return yield* refuse("submitReview", `${comment.path} has no line ${line} in this version.`);
     }
     const content = lines.slice(Math.max(0, line - CONTEXT_LINES), line);
+    if (!fitsSwarm(content)) {
+      return yield* refuse(
+        "submitReview",
+        `Line ${line} of ${comment.path} is too long to comment on in Swarm.`,
+      );
+    }
     return {
       file: file.depotFile,
       version,
@@ -263,13 +276,15 @@ export const make = Effect.gen(function* () {
     },
 
     // One Swarm serves many Perforce accounts, and each folder has its own.
+    scopesByFolder: true,
     credentialScope: ({ cwd }) =>
       cwd === undefined
         ? Effect.succeed("")
         : connections.open(cwd).pipe(
             Effect.map(({ workspace }) => workspace.user),
             Effect.scoped,
-            Effect.orElseSucceed(() => ""),
+            // Not the account of another folder that cannot be read either.
+            Effect.orElseSucceed(() => `?${cwd}`),
           ),
 
     getViewer: Effect.fn("SwarmPullRequestProvider.getViewer")(
@@ -536,6 +551,14 @@ export const make = Effect.gen(function* () {
         // Everything that can be refused is checked before the first comment is posted.
         if (version < 1 && (input.verdict !== "comment" || input.comments.length > 0)) {
           return yield* refuse("submitReview", "Swarm is still reading the files of this review.");
+        }
+        for (const body of [input.body, ...input.comments.map((comment) => comment.body)]) {
+          if (body.length > MAX_COMMENT_LENGTH || body.includes("\0")) {
+            return yield* refuse("submitReview", "A comment is too long for Swarm.");
+          }
+        }
+        if (input.comments.some((comment) => comment.body.trim() === "")) {
+          return yield* refuse("submitReview", "A line comment is empty.");
         }
         const contexts = yield* Effect.forEach(input.comments, (comment) =>
           inlineContext(input, version, comment),

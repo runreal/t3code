@@ -22,9 +22,10 @@ const threadId = ThreadId.make("thread:changelists");
 const runFrom = (
   modes: { readonly runtimeMode: RuntimeMode; readonly interactionMode: ProviderInteractionMode },
   input: Omit<ChangelistRunInput, "cwd">,
+  stopsMeanwhile = false,
 ) => {
   const ran: ChangelistRunInput[] = [];
-  const shell = McpToolAccessTestkit.liveThreadShell(threadId, modes);
+  let shell = McpToolAccessTestkit.liveThreadShell(threadId, modes);
   const layerBase = McpToolkitSupport.makeMcpTestBaseLayer({ name: "changelists" });
   const layer = Layer.mergeAll(
     Layer.effect(
@@ -32,9 +33,9 @@ const runFrom = (
       Effect.map(ThreadManagement.ThreadManagementService, (real) =>
         ThreadManagement.ThreadManagementService.of({
           ...real,
-          getThreadShell: () => Effect.succeed(shell),
+          getThreadShell: () => Effect.sync(() => shell),
           getProjectThreadRecords: () =>
-            Effect.succeed(McpToolAccessTestkit.idleThreadProjection(shell)),
+            Effect.sync(() => McpToolAccessTestkit.idleThreadProjection(shell)),
         }),
       ),
     ),
@@ -59,8 +60,12 @@ const runFrom = (
     ),
     Layer.succeed(WorkspaceChangelists.WorkspaceChangelists, {
       list: () => Effect.die("not listed here"),
-      run: (request) =>
-        Effect.sync(() => {
+      run: (request, beforeWrite = () => Effect.void) =>
+        Effect.gen(function* () {
+          if (stopsMeanwhile) {
+            shell = McpToolAccessTestkit.liveThreadShell(threadId, { ...modes, activeRunId: null });
+          }
+          yield* beforeWrite("/game");
           ran.push(request);
           return { _tag: "Done" as const, files: [], fileCount: 0, warnings: [] };
         }),
@@ -114,5 +119,14 @@ it.live("only a full-access thread writes to the Perforce server without asking"
       submit,
     );
     assert.deepEqual(ran, [{ ...submit, cwd: "/game" }]);
+  }),
+);
+
+it.live("a write that waited does not outlive the turn that asked for it", () =>
+  Effect.gen(function* () {
+    const full = { runtimeMode: "full-access", interactionMode: "default" } as const;
+    const stopped = yield* runFrom(full, submit, true);
+    assert.include(stopped.result.message, "no longer owns an active thread run");
+    assert.deepEqual(stopped.ran, []);
   }),
 );

@@ -108,7 +108,10 @@ export const make = Effect.gen(function* () {
   const { perforce: isEnabled } = yield* FeatureFlags.FeatureFlags;
   const openWorkspace = yield* WorkspaceFiles.makeOpenWorkspace;
   // A client checks its server's version once, so one is kept for each account. Oldest first.
-  const clients = new Map<string, SwarmClient>();
+  const clients = new Map<
+    string,
+    { readonly client: SwarmClient; workspace: WorkspaceFiles.OpenWorkspace }
+  >();
   // By account and never by folder: a folder can move to another server, whose ticket must not go
   // to the address of the first.
   const addresses = new Map<string, { readonly value: string | null; readonly until: number }>();
@@ -157,15 +160,20 @@ export const make = Effect.gen(function* () {
       }
       const swarm = loadSwarm();
       const key = [baseUrl, workspace.account].join("\0");
-      const client =
-        clients.get(key) ??
-        new swarm.SwarmClient({
+      const known = clients.get(key);
+      // The ticket is looked up by what the server said last, not when the client was made.
+      const entry = known ?? {
+        workspace,
+        client: new swarm.SwarmClient({
           baseUrl,
           user: workspace.user,
-          ticket: async () => (await workspace.ticket()) ?? "",
+          ticket: async () => (await clients.get(key)?.workspace.ticket()) ?? "",
           timeoutMs: 20_000,
-        });
-      keep(clients, key, client);
+        }),
+      };
+      entry.workspace = workspace;
+      keep(clients, key, entry);
+      const { client } = entry;
       return {
         client,
         workspace,

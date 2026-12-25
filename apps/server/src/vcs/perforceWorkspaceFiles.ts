@@ -14,7 +14,8 @@ const CACHED_REVISIONS = 5_000;
 
 const ADDS = new Set(["add", "branch", "move/add", "import"]);
 const DELETES = new Set(["delete", "move/delete", "purge", "archive"]);
-const BINARY_TYPE = /^(?:[a-z]*binary|tempobj|apple|resource|uresource|xtempobj)\b/;
+// A symlink's content is the path it points to, while reading it on disk gives the target's.
+const BINARY_TYPE = /^(?:[a-z]*binary|[cx]?tempobj|apple|u?resource|symlink)\b/;
 
 export const isAdd = (action: string) => ADDS.has(action);
 export const isDelete = (action: string) => DELETES.has(action);
@@ -168,9 +169,10 @@ export const makeReader = Effect.fn("perforceWorkspaceFiles.makeReader")(functio
   const path = yield* Path.Path;
   // Submitted revisions never change; least recently used first.
   const revisions = new Map<string, ContentDiffStore.ContentId>();
-  type Server = Pick<PerforceConnections.PerforceWorkspace, "server">;
+  type Server = Pick<PerforceConnections.PerforceWorkspace, "server" | "ignoresCase">;
   // Two servers can both have a //depot/a.txt#1.
-  const revisionKey = ({ server }: Server, baseKey: string) => `${server ?? ""}\0${baseKey}`;
+  const revisionKey = (from: Server, baseKey: string) =>
+    `${from.server ?? ""}\0${nameKey(from, baseKey)}`;
   const remember = (from: Server, baseKey: string, id: ContentDiffStore.ContentId) => {
     const key = revisionKey(from, baseKey);
     revisions.delete(key);
@@ -188,7 +190,7 @@ export const makeReader = Effect.fn("perforceWorkspaceFiles.makeReader")(functio
         file.hasLocal
           ? fileSystem.stat(path.join(workspace.root, file.path)).pipe(
               Effect.map((info) =>
-                info.type === "File"
+                info.type === "File" || file.isUnread
                   ? {
                       size: Number(info.size),
                       mtimeMs: Option.getOrUndefined(info.mtime)?.getTime() ?? 0,
@@ -220,7 +222,7 @@ export const makeReader = Effect.fn("perforceWorkspaceFiles.makeReader")(functio
       if (baseKey === null || skipped[index]) return;
       const id = revisions.get(revisionKey(workspace, baseKey));
       if (id === undefined) missing.add(baseKey);
-      else bases.set(baseKey, id);
+      else bases.set(nameKey(workspace, baseKey), id);
     });
     const keys = [...missing];
     for (let at = 0; at < keys.length; at += PRINT_BATCH) {
@@ -229,7 +231,7 @@ export const makeReader = Effect.fn("perforceWorkspaceFiles.makeReader")(functio
       const ids = yield* store.addContents(printed.map((file) => file.content));
       printed.forEach((file, index) => {
         const key = `${file.depotFile}#${file.rev}`;
-        bases.set(key, ids[index]!);
+        bases.set(nameKey(workspace, key), ids[index]!);
         remember(workspace, key, ids[index]!);
       });
     }
@@ -267,7 +269,7 @@ export const makeReader = Effect.fn("perforceWorkspaceFiles.makeReader")(functio
       }
       return {
         ...stat,
-        base: baseKey === null ? null : (bases.get(baseKey) ?? null),
+        base: baseKey === null ? null : (bases.get(nameKey(workspace, baseKey)) ?? null),
         local: isRead(index) ? localIds[nextLocal++]! : (known[index] ?? null),
       };
     });

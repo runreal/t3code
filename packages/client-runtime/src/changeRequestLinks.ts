@@ -45,6 +45,30 @@ export function findProjectOnChangeRequestHost<Project extends ChangeRequestProj
 }
 
 /**
+ * What a URL links to, also where only a project tells that its server holds reviews: such a
+ * server can have any address, and its projects know the one of its reviews.
+ */
+function changeRequestLink(
+  url: string,
+  projects: ReadonlyArray<ChangeRequestProject>,
+): ChangeRequestLink | undefined {
+  const link = sourceControlClients.parseChangeRequestUrl(url)?.link;
+  if (link !== undefined) return link;
+  for (const { repositoryIdentity: identity } of projects) {
+    if (!identity?.webUrl || !identity.provider) continue;
+    const client = sourceControlClients.get(identity.provider);
+    if (client.hostsRepositories !== false || !url.startsWith(`${identity.webUrl}/`)) continue;
+    const number = Number(/^(\d+)(?:[/?#]|$)/u.exec(url.slice(identity.webUrl.length + 1))?.[1]);
+    const repository = sourceControlClients.repositorySelector(identity);
+    if (Number.isSafeInteger(number) && number > 0 && repository !== null) {
+      const { hostname, host, port } = new URL(identity.webUrl);
+      return { host: hostname, repository, number, ...(port ? { authority: host } : {}) };
+    }
+  }
+  return undefined;
+}
+
+/**
  * Where every client opens a change request link in the app, or null for the browser. A link
  * opened into a pull request view may borrow any project on its host, so a mirror's or a
  * sibling repository's link still opens in the app.
@@ -73,7 +97,7 @@ export function resolveChangeRequestLinkTarget<Project extends ChangeRequestProj
   readonly number: number;
   readonly host?: string;
 } | null {
-  const link = sourceControlClients.parseChangeRequestUrl(url)?.link;
+  const link = changeRequestLink(url, projects);
   if (link === undefined) return null;
   // Matching remotes do not make project ids usable outside the link's environment.
   const candidates = (
@@ -119,7 +143,7 @@ export function resolvePullRequestPreviewTarget({
   lendHostProject?: boolean | undefined;
 }): { environmentId: EnvironmentId; input: PullRequestRef } | null {
   if (!pullRequestsEnabled || environmentId === null) return null;
-  const parsed = sourceControlClients.parseChangeRequestUrl(url)?.link;
+  const parsed = changeRequestLink(url, projects);
   if (parsed === undefined) return null;
   const candidates = projects
     .filter((candidate) => candidate.environmentId === environmentId)

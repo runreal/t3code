@@ -179,16 +179,35 @@ export const make = Effect.gen(function* () {
       try: () => p4Module.resolveSettings({ cwd, env: environment }),
       catch: failure("resolveSettings"),
     });
-    const address = (port: string | undefined) =>
-      port === undefined ? undefined : p4Module.parsePort(port).address.toLowerCase();
-    /** The user's own settings name this server, not only a file that came with the folder. */
-    const isUsersServer = async () => {
-      if (origins.port !== "config") return true;
-      const own = await p4Module.resolveSettings({
-        cwd: "/",
-        env: { ...environment, P4CONFIG: undefined },
+    const parsed = (port: string | undefined) =>
+      port === undefined ? undefined : p4Module.parsePort(port);
+    /** The settings without any file that came with the folder. */
+    const ownSettings = () =>
+      p4Module.resolveSettings({ cwd: "/", env: { ...environment, P4CONFIG: undefined } });
+    // Perforce runs such a port as a command, and opening a folder must not do that for it.
+    if (parsed(settings.port)?.protocol === "rsh") {
+      const own = yield* Effect.tryPromise({
+        try: ownSettings,
+        catch: failure("resolveSettings"),
       });
-      return own.origins.port !== "config" && address(own.settings.port) === address(settings.port);
+      if (own.origins.port === "config" || own.settings.port !== settings.port) {
+        return yield* new PerforceError({ operation: "connect", cwd, problem: "failed" });
+      }
+    }
+    /**
+     * Whether the user's own settings name this server and what it is trusted by. "Impostor" is a
+     * connection that anyone on the way could answer in the name of the user's server.
+     */
+    const serverOwner = async (): Promise<"user" | "folder" | "impostor"> => {
+      const own = await ownSettings();
+      const [mine, asked] = [parsed(own.settings.port), parsed(settings.port)];
+      if (own.settings.env?.P4TRUST !== settings.env?.P4TRUST) return "impostor";
+      if (mine?.address.toLowerCase() !== asked?.address.toLowerCase()) return "folder";
+      if (mine?.tls === true && asked?.tls !== true) return "impostor";
+      return own.origins.port === "config" ||
+        (origins.port === "config" && own.origins.port === "default")
+        ? "folder"
+        : "user";
     };
     const { client, cwd: _cwd, ...session } = settings;
     const transport = yield* RcMap.get(sessions, sessionKey(session));
@@ -216,15 +235,24 @@ export const make = Effect.gen(function* () {
       server: settings.port ?? null,
       user: info.userName,
       ignoresCase: info.caseHandling === "insensitive",
-      account: [settings.port, settings.user, settings.env?.P4TICKETS, origins.port].join("\0"),
+      account: [
+        settings.port,
+        settings.user,
+        settings.env?.P4TICKETS,
+        settings.env?.P4TRUST,
+        origins.port,
+      ].join("\0"),
       ticket: async () => {
         if (settings.env?.P4TICKETS === undefined) return undefined;
-        const claimed = (await isUsersServer())
-          ? [
-              info.serverCluster === undefined ? undefined : `localhost:${info.serverCluster}`,
-              info.serverAddress,
-            ]
-          : [];
+        const owner = await serverOwner();
+        if (owner === "impostor") return undefined;
+        const claimed =
+          owner === "user"
+            ? [
+                info.serverCluster === undefined ? undefined : `localhost:${info.serverCluster}`,
+                info.serverAddress,
+              ]
+            : [];
         return p4Module.storedTicket({
           ticketsFile: settings.env.P4TICKETS,
           addresses: [...claimed, settings.port].filter(Predicate.isNotUndefined),

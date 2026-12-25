@@ -295,8 +295,30 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
       files: ReadonlyArray<string>,
       timeout?: PerforceConnections.CommandTimeout,
     ) {
+      let done = 0;
       const results = yield* Effect.forEach(WorkspaceFiles.batches(files), (group) =>
-        runCommand(command, [...args, ...group], timeout),
+        runCommand(command, [...args, ...group], timeout).pipe(
+          Effect.tap(() => Effect.sync(() => (done += group.length))),
+          Effect.catch(
+            (error): Effect.Effect<never, PerforceConnections.PerforceError | ChangelistError> =>
+              done === 0 || args.includes("-n")
+                ? Effect.fail(error)
+                : toChangelistError(
+                    action.type,
+                    cwd,
+                  )(error).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ChangelistError({
+                          operation: action.type,
+                          cwd,
+                          detail: `${cause.message}\n${countFiles(done, ` of ${files.length} done before this.`)}`,
+                          cause,
+                        }),
+                    ),
+                  ),
+          ),
+        ),
       );
       return {
         records: results.flatMap(({ records }) => records),
@@ -421,7 +443,7 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
       return hasStart && hasEnd;
     });
     /** Says where the files are after a step that followed `createWith` failed. */
-    const movedTo = (created: number) =>
+    const movedTo = (created: number, which = "The files are") =>
       Effect.catch((error: PerforceConnections.PerforceError | ChangelistError) =>
         toChangelistError(
           action.type,
@@ -432,7 +454,7 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
               new ChangelistError({
                 operation: action.type,
                 cwd,
-                detail: `${cause.message}\nThe files are in changelist ${created} now.`,
+                detail: `${cause.message}\n${which} in changelist ${created} now.`,
                 cause,
               }),
           ),
@@ -453,7 +475,7 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
               Effect.matchEffect({
                 onSuccess: () => Effect.fail(error),
                 // Perforce refuses that while some of the files are in it.
-                onFailure: () => Effect.fail(error).pipe(movedTo(created)),
+                onFailure: () => Effect.fail(error).pipe(movedTo(created, "Some of the files are")),
               }),
             ),
         ),
@@ -645,7 +667,9 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
         const opened = new Map(
           (yield* openFiles(workspace)).map((file) => [file.path, file.action]),
         );
-        const files = recorded(records).map((file) => ({
+        // Two groups of names can each list both halves of one move.
+        const listing = new Map(recorded(records).map((file) => [file.path, file]));
+        const files = [...listing.values()].map((file) => ({
           ...file,
           action: opened.get(file.path) ?? file.action,
         }));
@@ -734,7 +758,10 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
             ...(replaced === 0 ? [] : [`Replaces ${countFiles(replaced, " on the shelf now.")}`]),
             ...(kept === 0 ? [] : [countFiles(kept, " shelved earlier will stay on the shelf.")]),
           ],
-          basis: [...shelved.map((file) => file.digest ?? ""), ...(yield* stamps(files))],
+          basis: [
+            ...shelved.map((file) => `${file.depotFile} ${file.action} ${file.digest ?? ""}`),
+            ...(yield* stamps(files)),
+          ],
           execute: Effect.gen(function* () {
             const target =
               id === "default"

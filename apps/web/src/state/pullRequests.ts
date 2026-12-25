@@ -61,6 +61,7 @@ import {
   type EnvironmentPullRequestStat,
 } from "../components/pullRequest/pullRequestList.logic";
 import {
+  changeRequestAddress,
   readPullRequestDetailSnapshot,
   writePullRequestDetailSnapshot,
 } from "../components/pullRequest/pullRequestDetail.logic";
@@ -760,9 +761,15 @@ function restoreSharedPullRequestDetail(
   const hosted = { ...observationReference, host: observationReference.host };
   // A hostless cache entry can predate a change to the checkout's remote, so share only its own.
   const matches = (cached: PullRequestDetail | null): cached is PullRequestDetail => {
-    const link =
-      cached === null ? undefined : sourceControlClients.parseChangeRequestUrl(cached.url)?.link;
-    return link !== undefined && threadPullRequestKeyOf(link) === threadPullRequestKeyOf(hosted);
+    if (cached === null) return false;
+    const link = sourceControlClients.parseChangeRequestUrl(cached.url)?.link;
+    if (link !== undefined) return threadPullRequestKeyOf(link) === threadPullRequestKeyOf(hosted);
+    const host = changeRequestAddress(cached);
+    return (
+      host !== null &&
+      threadPullRequestKeyOf({ host, repository: cached.repository, number: cached.number }) ===
+        threadPullRequestKeyOf(hosted)
+    );
   };
   if (!matches(detail)) detail = null;
   const [projectHost, ...projectPath] = identity.canonicalKey.split("/");
