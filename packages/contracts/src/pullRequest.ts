@@ -404,6 +404,8 @@ export const PullRequestListEntry = Schema.Struct({
   checksState: Schema.optional(PullRequestChecksState),
   /** Absent where the host has no private pull requests or names no visibility. */
   visibility: Schema.optional(PullRequestVisibility),
+  /** The host's own name for the state, where it knows more states than `state` does. */
+  hostState: Schema.optional(TrimmedNonEmptyString),
 });
 export type PullRequestListEntry = typeof PullRequestListEntry.Type;
 
@@ -424,6 +426,8 @@ export const PullRequestListInput = Schema.Struct({
     Schema.Array(ProjectId).check(Schema.isMaxLength(PULL_REQUEST_LIST_PROJECT_LIMIT)),
   ),
   host: Schema.optional(TrimmedNonEmptyString),
+  /** Also lists review servers that host no repositories, which have a place of their own in the app. */
+  includeReviewServers: Schema.optional(Schema.Boolean),
   limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),
   cursors: Schema.optional(PullRequestListCursors),
   query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
@@ -755,6 +759,8 @@ export const PullRequestDetail = Schema.Struct({
   maintainerCanModify: Schema.optional(Schema.Boolean),
   /** Absent where the host has no private pull requests or names no visibility. */
   visibility: Schema.optional(PullRequestVisibility),
+  /** The host's own name for the state, where it knows more states than `state` does. */
+  hostState: Schema.optional(TrimmedNonEmptyString),
 });
 export type PullRequestDetail = typeof PullRequestDetail.Type;
 

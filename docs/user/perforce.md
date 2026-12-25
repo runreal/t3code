@@ -42,9 +42,13 @@ Some changes can be missing from a turn:
 
 Threads in one project share its files, so a turn's diff includes what you or another thread changed meanwhile.
 
+## The Perforce panel
+
+In a thread of a Perforce project, open **Perforce** from the right panel's **+** menu, or select **Changelists** in the thread's details. The panel stays open beside the chat and has two views: **Changelists** and **Reviews**.
+
 ## Changelists
 
-**Changelists** in a thread's details lists your pending changelists. From there you can:
+**Changelists** lists your pending changelists. From there you can:
 
 - open the files that were changed without `p4 edit`, with **Find changed files**
 - make changelists, edit their descriptions and move files between them
@@ -72,13 +76,14 @@ A changelist with conflict markers in it cannot be submitted.
 
 ## Swarm reviews
 
-If your Perforce server names a Swarm server, its reviews appear in **Pull requests** like those of any other host. You can:
+If your Perforce server names a Swarm server, **Reviews** in the Perforce panel lists its reviews. Show all of them, your own, or those that need your vote. You can:
 
 - read a review's description, comments, votes, test status and diff, and the diff of each earlier version
 - comment on the review or on a line, reply, and mark tasks as addressed
-- vote up with **Approve** or down with **Request changes**, on reviews that are not your own
+- vote up or down on reviews that are not your own. Your comment and any line comments are sent with the vote
 - add reviewers, and archive or reopen a review
-- link a review to a thread, which then shows its state
+- link a review to the thread, which then shows its state
+- send a comment to the agent, with **Fix** or **Add to chat**
 
 Agents can do the same with T3 Code's pull request tools.
 
@@ -92,15 +97,15 @@ T3 Code reads the ticket that `p4 login` saved and sends it only to that Swarm s
 Good to know:
 
 - The list holds every review you can see on that Swarm server, not only those of the project's stream.
-- Approving is a vote. Moving a review to the state **Approved**, and submitting it, is done in Swarm.
+- Reviews are not on the **Pull requests** page.
+- A vote does not change the state. Moving a review to the state **Approved**, and submitting it, is done in Swarm.
 - An approved review stays open until its files are submitted.
-- To work on a review's files, unshelve them. **Fix in a thread** tells the agent to do that in your workspace.
+- To work on a review's files, unshelve them. **Fix** tells the agent to do that in your workspace.
 - Swarm 2026.4 is required.
 
 ## Not available yet
 
 - Requesting a Swarm review of a changelist from T3 Code: do that in Swarm or P4V
-
 - Rewinding files to an earlier turn. T3 Code only does that in a thread's own worktree, so **Edit from here** rewinds the conversation and keeps your files.
 - Comparing both sides of a conflict next to each other: use P4V for that
 - A separate workspace for each thread: threads in one project share its files

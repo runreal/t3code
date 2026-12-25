@@ -97,6 +97,7 @@ interface ThreadDetailsPanelProps extends Pick<
   onCheckoutPullRequestRequest?: (reference: string) => void;
   onComposerFocusRequest: () => void;
   onOpenChanges?: () => void;
+  onOpenChangelists?: () => void;
   onRunProjectScript: (script: ProjectScript) => void;
   onAddProjectScript: ComponentProps<typeof ProjectScriptsControl>["onAddScript"];
   onUpdateProjectScript: ComponentProps<typeof ProjectScriptsControl>["onUpdateScript"];
@@ -301,6 +302,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               <ThreadDetailsWorkspaceRow
                 environmentId={props.environmentId}
                 cwd={props.gitCwd}
+                onOpenChangelists={props.onOpenChangelists}
                 {...(props.onOpenChanges ? { onOpenChanges: props.onOpenChanges } : {})}
               />
             ) : show.git && props.gitCwd ? (

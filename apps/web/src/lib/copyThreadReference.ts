@@ -322,6 +322,7 @@ export function resolveActiveReferenceCopyTarget(
         );
       }
       case "pull-requests":
+      case "perforce":
       case "subagents":
       case "device":
       case "terminal":

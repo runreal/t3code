@@ -117,6 +117,7 @@ export function toChangeRequest(review: SwarmReview, baseUrl: string) {
     labels: [],
     reviewDecision: reviewDecision(review),
     checksState: swarmChecks(review, url).checksState,
+    hostState: review.state,
   } satisfies ProviderChangeRequest;
 }
 

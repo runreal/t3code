@@ -29,6 +29,7 @@ const RIGHT_PANEL_KINDS = [
   "terminal",
   "pull-request",
   "pull-requests",
+  "perforce",
   "subagents",
   "issue",
   "thread",
@@ -46,6 +47,12 @@ export interface DeviceTabTarget {
   deviceId: string;
   platform: "ios" | "android";
   name: string;
+}
+
+export interface PerforcePanelView {
+  readonly view?: "changelists" | "reviews";
+  /** The review shown in place of the list of them. */
+  readonly review?: number;
 }
 
 export type RightPanelSurface =
@@ -93,6 +100,8 @@ export type RightPanelSurface =
       detailTab?: PullRequestDetailTab;
     }
   | { id: "pull-requests"; kind: "pull-requests" }
+  /** A Perforce workspace's changelists, or the reviews of its server's Swarm. */
+  | ({ id: "perforce"; kind: "perforce" } & PerforcePanelView)
   | { id: "subagents"; kind: "subagents" }
   /**
    * An issue opened in the issues list's shared panel, or beside a thread. Like `pull-request`,
@@ -262,6 +271,8 @@ interface RightPanelStoreState {
       detailTab?: PullRequestDetailTab;
     },
   ) => void;
+  /** Opens the Perforce panel at `view`, or moves the open one there. */
+  showPerforce: (ref: ScopedThreadRef, view: PerforcePanelView) => void;
   openIssue: (ref: ScopedThreadRef, target: IssueSurfaceTarget) => void;
   /**
    * Makes `target` the panel's one tab, in place of the run it held. The panel opens only the
@@ -360,6 +371,8 @@ const singletonSurface = (
       return { id: "files", kind };
     case "pull-requests":
       return { id: "pull-requests", kind };
+    case "perforce":
+      return { id: "perforce", kind };
     case "subagents":
       return { id: "subagents", kind };
     case "device":
@@ -927,6 +940,19 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                         }),
                       ];
                     }
+                    if (surface.kind === "perforce") {
+                      const { view, review } = surface as PerforcePanelView;
+                      return [
+                        {
+                          id: "perforce",
+                          kind: "perforce",
+                          ...(view === "changelists" || view === "reviews" ? { view } : {}),
+                          ...(Number.isSafeInteger(review) && review! > 0
+                            ? { review: review! }
+                            : {}),
+                        },
+                      ];
+                    }
                     if (surface.kind !== "terminal") return [surface];
                     if (
                       !("resourceId" in surface) ||
@@ -1293,6 +1319,22 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                 const { revealUrl: _previous, ...rest } = entry;
                 return { ...rest, ...surface, ...(revealUrl ? { revealUrl } : {}) };
               }),
+            };
+          }),
+        ),
+      showPerforce: (ref, { view, review }) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const surface: RightPanelSurface = {
+              id: "perforce",
+              kind: "perforce",
+              ...(view === undefined ? {} : { view }),
+              ...(review === undefined ? {} : { review }),
+            };
+            const next = upsertSurface(current, surface);
+            return {
+              ...next,
+              surfaces: next.surfaces.map((entry) => (entry.id === surface.id ? surface : entry)),
             };
           }),
         ),

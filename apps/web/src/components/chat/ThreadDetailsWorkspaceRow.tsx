@@ -2,13 +2,11 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { VcsWorkspaceProblem } from "@t3tools/contracts/git";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { FileDiffIcon, ListChecksIcon, TriangleAlertIcon } from "lucide-react";
-import { useState } from "react";
 
 import { useEnvironmentQuery } from "~/state/query";
 import { vcsEnvironment } from "~/state/vcs";
 
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { ChangelistsDialog } from "./ChangelistsDialog";
 import { useDiffTotalFormat } from "./DiffStatLabel";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./threadDetailsPanelStyles";
@@ -27,11 +25,11 @@ export function ThreadDetailsWorkspaceRow(props: {
   environmentId: EnvironmentId;
   cwd: string;
   onOpenChanges?: () => void;
+  onOpenChangelists: (() => void) | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
   const formatTotal = useDiffTotalFormat();
-  const [isChangelistsOpen, setIsChangelistsOpen] = useState(false);
   const { data: status } = useEnvironmentQuery(
     vcsEnvironment.status({ environmentId: props.environmentId, input: { cwd: props.cwd } }),
   );
@@ -100,17 +98,12 @@ export function ThreadDetailsWorkspaceRow(props: {
         variant="ghost"
         size="sm"
         part="row"
-        onClick={() => setIsChangelistsOpen(true)}
+        disabled={!props.onOpenChangelists}
+        onClick={props.onOpenChangelists}
       >
         <ListChecksIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
         <T>Changelists</T>
       </ThreadDetailsControl>
-      <ChangelistsDialog
-        environmentId={props.environmentId}
-        cwd={props.cwd}
-        open={isChangelistsOpen}
-        onOpenChange={setIsChangelistsOpen}
-      />
     </>
   );
 }

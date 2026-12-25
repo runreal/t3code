@@ -1446,6 +1446,7 @@ const make = Effect.gen(function* () {
         const listed = yield* pullRequests
           .list({
             projectId: thread.projectId,
+            includeReviewServers: true,
             state: input.state ?? "open",
             involvement: input.involvement ?? "all",
             limit: input.limit ?? 30,

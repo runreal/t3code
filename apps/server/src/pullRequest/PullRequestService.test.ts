@@ -326,6 +326,49 @@ it.effect(
     }),
 );
 
+it.effect("lists a review server that hosts no repositories only when asked to", () =>
+  Effect.gen(function* () {
+    const kind = SourceControlProviderKind.make("swarm");
+    const service = yield* makeService({
+      projects: [
+        {
+          ...project({ id: "p1", title: "depot", workspaceRoot: "/depot" }),
+          repositoryIdentity: {
+            canonicalKey: "swarm.example.com/swarm/reviews",
+            locator: {
+              source: "git-remote",
+              remoteName: "swarm",
+              remoteUrl: "https://swarm.example.com/swarm/reviews",
+            },
+            webUrl: "https://swarm.example.com/reviews",
+            displayName: "swarm/reviews",
+            provider: kind,
+            owner: "swarm",
+            name: "reviews",
+          },
+        },
+      ],
+      providers: [
+        fakePullRequestProvider(kind, {
+          listChangeRequests: () =>
+            Effect.succeed({
+              items: [{ ...changeRequest(7, "2026-07-02T00:00:00Z"), hostState: "needsRevision" }],
+              truncated: false,
+              continues: false,
+            }),
+        }),
+      ],
+    });
+    const pullRequests = yield* service.list({ state: "open" });
+    assert.deepStrictEqual([pullRequests.entries, pullRequests.providers], [[], []]);
+    const reviews = yield* service.list({ state: "open", includeReviewServers: true });
+    assert.deepStrictEqual(
+      reviews.entries.map(({ number, hostState }) => [number, hostState]),
+      [[7, "needsRevision"]],
+    );
+  }),
+);
+
 it.effect("lists GitHub Enterprise PRs for a stored unknown repository after host discovery", () =>
   Effect.gen(function* () {
     const service = yield* makeService({

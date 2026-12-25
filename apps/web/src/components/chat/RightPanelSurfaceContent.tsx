@@ -31,6 +31,7 @@ import {
 } from "../PersistentThreadTerminals";
 import { IssueGlyph } from "../issue/issuePresentation";
 import { getConfiguredPreviewUrls } from "../preview/previewEmptyStateLogic";
+import { isSwarmReview } from "../perforce/swarmReview.logic";
 import { pullRequestPanelContext } from "../pullRequest/pullRequestDetail.logic";
 import { PullRequestDetailGhost } from "../pullRequest/PullRequestGhosts";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
@@ -38,6 +39,8 @@ import { isOfficeDocumentSurface, keptDocumentSurfaceIds } from "./rightPanelKep
 import {
   IssueDetailPanel,
   loadPullRequestDetailPanel,
+  PerforcePanel,
+  SwarmReviewPanel,
   ThreadPullRequestsPanel,
 } from "./rightPanelSurfacePreload";
 
@@ -299,6 +302,24 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
           />
         );
       }
+      if (isSwarmReview(surface)) {
+        return (
+          <Suspense fallback={null}>
+            <SwarmReviewPanel
+              key={`${scopedThreadKey(threadRef)}:${surface.id}`}
+              environmentId={
+                (surface.environmentId as EnvironmentId | undefined) ?? props.environmentId
+              }
+              threadRef={threadRef}
+              composerDraftTarget={props.composerDraftTarget}
+              projectId={surface.projectId as ProjectId}
+              host={surface.host}
+              number={surface.number}
+              onBack={pullRequest.onBack}
+            />
+          </Suspense>
+        );
+      }
       return (
         <Suspense fallback={null}>
           <PullRequestDetailPanel
@@ -405,6 +426,21 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
       return (
         <Suspense fallback={null}>
           <ThreadPullRequestsPanel threadRef={threadRef} />
+        </Suspense>
+      );
+    case "perforce":
+      return (
+        <Suspense fallback={null}>
+          <PerforcePanel
+            key={scopedThreadKey(threadRef)}
+            environmentId={props.environmentId}
+            threadRef={threadRef}
+            composerDraftTarget={props.composerDraftTarget}
+            projectId={props.pullRequest.projectId}
+            cwd={props.files.workspaceRoot ?? null}
+            workspaceRevision={props.workspaceRevision}
+            surface={surface}
+          />
         </Suspense>
       );
     case "subagents":

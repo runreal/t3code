@@ -250,6 +250,7 @@ export function ReviewThreadCard({
   onToggleResolved,
   onReacted,
   hidden,
+  showState = true,
 }: {
   thread: PullRequestReviewThread;
   workspaceRoot: string;
@@ -276,6 +277,8 @@ export function ReviewThreadCard({
   onReacted: () => void;
   /** Set on a diff line. Hidden draws nothing but stays mounted, so an unsent reply survives. */
   hidden?: boolean;
+  /** False for a remark that nobody has to resolve, which is neither open nor resolved. */
+  showState?: boolean;
 }) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(hidden !== undefined || !thread.isResolved);
@@ -380,7 +383,7 @@ export function ReviewThreadCard({
       onPointerDown={(event) => event.stopPropagation()}
     >
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        {thread.isResolved ? (
+        {!showState ? null : thread.isResolved ? (
           <CircleCheckIcon className="size-3.5 text-success-foreground" />
         ) : (
           <CircleIcon className="size-3.5" />
@@ -391,10 +394,13 @@ export function ReviewThreadCard({
           aria-expanded={expanded}
           onClick={() => setExpanded((current) => !current)}
         >
-          {thread.isResolved
-            ? gt({ context: "review thread state" })`Resolved`
-            : gt({ context: "review thread state" })`Open`}{" "}
-          ·{" "}
+          {showState
+            ? `${
+                thread.isResolved
+                  ? gt({ context: "review thread state" })`Resolved`
+                  : gt({ context: "review thread state" })`Open`
+              } · `
+            : null}
           {gt`${plural(
             { count: commentCount },
             {

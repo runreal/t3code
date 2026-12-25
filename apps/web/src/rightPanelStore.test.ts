@@ -275,6 +275,19 @@ describe("rightPanelStore", () => {
     },
   );
 
+  it("keeps the Perforce panel's place across reloads and opens it once", async () => {
+    const surfaces = () =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces;
+    useRightPanelStore.getState().open(refA, "perforce");
+    useRightPanelStore.getState().showPerforce(refA, { view: "reviews", review: 12 });
+    await reloadRightPanelStore();
+    expect(surfaces()).toEqual([{ id: "perforce", kind: "perforce", view: "reviews", review: 12 }]);
+    useRightPanelStore.getState().open(refA, "perforce");
+    expect(surfaces()).toHaveLength(1);
+    useRightPanelStore.getState().showPerforce(refA, { view: "changelists" });
+    expect(surfaces()).toEqual([{ id: "perforce", kind: "perforce", view: "changelists" }]);
+  });
+
   it("offers each completed diff once across dismissal, panel changes, and reload", async () => {
     const store = useRightPanelStore.getState();
     expect(store.openProactive(refA, completedDiff, store.getUserActionRevision(refA))).toBe(true);

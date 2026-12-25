@@ -181,6 +181,15 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     useRightPanelStore.getState().open(activeThreadRef, "pull-requests");
   };
   const addPullRequestsSurfaceStable = useStableCallback(addPullRequestsSurface);
+  const addPerforceSurface = () => {
+    if (activeThreadRef) useRightPanelStore.getState().open(activeThreadRef, "perforce");
+  };
+  const addPerforceSurfaceStable = useStableCallback(addPerforceSurface);
+  const openChangelists = () => {
+    if (!activeThreadRef) return;
+    useRightPanelStore.getState().showPerforce(activeThreadRef, { view: "changelists" });
+  };
+  const openChangelistsStable = useStableCallback(openChangelists);
   const addSubagentsSurface = () => {
     if (!activeThreadRef || !subagentsSurfaceAvailable) return;
     useRightPanelStore.getState().open(activeThreadRef, "subagents");
@@ -374,6 +383,8 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     addFilesSurfaceStable,
     addPullRequestSurfaceStable,
     addPullRequestsSurfaceStable,
+    addPerforceSurfaceStable,
+    openChangelistsStable,
     addSubagentsSurfaceStable,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,

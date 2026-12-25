@@ -168,6 +168,7 @@ export function useComposerMenuItems({
             input: {
               state: "all" as const,
               projectId: pullRequestProjectId,
+              includeReviewServers: true,
               limit: COMPOSER_PULL_REQUEST_LIST_LIMIT,
               ...(settledPullRequestTextQuery === null
                 ? {}

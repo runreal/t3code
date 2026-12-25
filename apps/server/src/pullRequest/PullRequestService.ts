@@ -1826,6 +1826,7 @@ const make = Effect.gen(function* () {
         ? {}
         : { checksState: input.item.checksState }),
       ...(input.item.visibility === undefined ? {} : { visibility: input.item.visibility }),
+      ...(input.item.hostState === undefined ? {} : { hostState: input.item.hostState }),
       viewerReviewRequested:
         input.item.author?.login.toLowerCase() !== viewer &&
         input.item.reviewRequestLogins.some((login) => login.toLowerCase() === viewer),
@@ -1842,12 +1843,14 @@ const make = Effect.gen(function* () {
     const involvement = input.involvement ?? "all";
     const epochAtStart = epochCounter;
     const continuation = yield* decodeCursors(input.cursors);
-    const {
-      supported: projects,
-      unimplemented,
-      viewerRoots,
-      refinedProjectIdsByHost,
-    } = yield* listWorkspaceProjects(input);
+    const { supported, unimplemented, viewerRoots, refinedProjectIdsByHost } =
+      yield* listWorkspaceProjects(input);
+    const projects =
+      input.includeReviewServers === true
+        ? supported
+        : supported.filter(
+            ({ kind }) => sourceControlDefinitions.get(kind).hostsRepositories !== false,
+          );
     const projectCounts = new Map<string, number>();
     for (const { host } of projects) {
       projectCounts.set(host, (projectCounts.get(host) ?? 0) + 1);
@@ -2589,6 +2592,9 @@ const make = Effect.gen(function* () {
             ...(changeRequest.visibility === undefined
               ? {}
               : { visibility: changeRequest.visibility }),
+            ...(changeRequest.hostState === undefined
+              ? {}
+              : { hostState: changeRequest.hostState }),
           })),
         ),
       ),
@@ -3992,6 +3998,7 @@ const make = Effect.gen(function* () {
         query,
         cutToLimit,
         brief,
+        includeReviewServers,
         cursorEntries,
       ] = JSON.parse(key) as [
         number,
@@ -4003,6 +4010,7 @@ const make = Effect.gen(function* () {
         string | null,
         number | null,
         string | null,
+        boolean,
         boolean,
         boolean,
         ReadonlyArray<[string, string]> | null,
@@ -4018,6 +4026,7 @@ const make = Effect.gen(function* () {
         ...(query === null ? {} : { query }),
         cutToLimit,
         brief,
+        includeReviewServers,
         ...(cursorEntries === null ? {} : { cursors: Object.fromEntries(cursorEntries) }),
       } as Parameters<typeof listUncached>[0]);
     },
@@ -4056,6 +4065,7 @@ const make = Effect.gen(function* () {
       input.query?.normalize("NFC") ?? null,
       input.cutToLimit === true,
       input.brief === true,
+      input.includeReviewServers === true,
       input.cursors === undefined
         ? null
         : Object.entries(input.cursors).toSorted(([left], [right]) => left.localeCompare(right)),

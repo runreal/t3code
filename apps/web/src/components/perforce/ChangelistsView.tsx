@@ -12,8 +12,9 @@ import type {
 } from "@t3tools/contracts/changelists";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { EllipsisIcon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
+import { useLiveRefresh } from "~/hooks/useLiveRefresh";
 import { changelistEnvironment } from "~/state/changelists";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -22,15 +23,6 @@ import { StartTruncatedPath } from "../StartTruncatedPath";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
-import {
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-} from "../ui/dialog";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
@@ -292,20 +284,28 @@ function ChangelistSection(props: {
 }
 
 /** The pending changelists of a Perforce workspace. */
-export function ChangelistsDialog(props: {
+export function ChangelistsView(props: {
   environmentId: EnvironmentId;
   cwd: string;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  /** Changes when an agent or the user changes files, so the list is read again. */
+  workspaceRevision: string | null;
 }) {
   const { environmentId, cwd } = props;
   const gt = useGT();
   const messages = useMessages();
   const query = useEnvironmentQuery(
-    props.open
-      ? changelistEnvironment.list({ environmentId, input: { cwd, includeStreams: true } })
-      : null,
+    changelistEnvironment.list({ environmentId, input: { cwd, includeStreams: true } }),
   );
+  useLiveRefresh(query.refresh, { key: `changelists:${environmentId}:${cwd}` });
+  const { workspaceRevision } = props;
+  const seenRevision = useRef(workspaceRevision);
+  const refreshForRevision = useEffectEvent(() => query.refresh());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the changelists again once the workspace changed on disk
+  useEffect(() => {
+    if (workspaceRevision === seenRevision.current) return;
+    seenRevision.current = workspaceRevision;
+    refreshForRevision();
+  }, [workspaceRevision]);
   const run = useAtomCommand(changelistEnvironment.run, { reportFailure: false });
   const canWrite = useAtomValue(changelistEnvironment.run.permissionAtom(environmentId));
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
@@ -366,18 +366,7 @@ export function ChangelistsDialog(props: {
     setDraft(null);
     setError(null);
   };
-  const close = (open: boolean) => {
-    if (!open) {
-      back();
-      setNotices([]);
-      setSelected(new Set());
-    }
-    props.onOpenChange(open);
-  };
-
-  const title = preview
-    ? messages(ACTION_TITLES[preview.action.type])
-    : (draft?.title ?? gt`Changelists`);
+  const title = preview ? messages(ACTION_TITLES[preview.action.type]) : (draft?.title ?? null);
   const hasNothingToDo =
     preview !== null &&
     preview.fileCount === 0 &&
@@ -385,176 +374,175 @@ export function ChangelistsDialog(props: {
     !NAMES_NO_FILES.has(preview.action.type);
 
   return (
-    <Dialog open={props.open} onOpenChange={close}>
-      <DialogPopup className="max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
-          <DialogDescription dir="ltr">
-            {[data?.workspace, data?.stream].filter(Boolean).join(" · ")}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogPanel>
-          <div className="space-y-3">
-            {error === null ? null : (
-              <Alert variant="error">
-                <AlertDescription className="whitespace-pre-wrap">{error}</AlertDescription>
-              </Alert>
-            )}
-            {notices.length === 0 ? null : (
-              <Alert variant="info">
-                <AlertDescription className="whitespace-pre-wrap">
-                  {notices.join("\n")}
-                </AlertDescription>
-              </Alert>
-            )}
-            {preview !== null ? (
-              <>
-                {preview.warnings.length === 0 ? null : (
-                  <Alert variant="warning">
-                    <AlertDescription className="whitespace-pre-wrap">
-                      {preview.warnings.join("\n")}
-                    </AlertDescription>
-                  </Alert>
-                )}
-                {hasNothingToDo ? (
-                  <p className="text-sm text-muted-foreground">
-                    <T>There is nothing to do.</T>
-                  </p>
-                ) : null}
-                <ul>
-                  {preview.files.map((file) => (
-                    <FileRow key={file.path} file={file} />
-                  ))}
-                </ul>
-                <ShownFiles shown={preview.files.length} total={preview.fileCount} />
-              </>
-            ) : draft !== null ? (
-              <Textarea
-                aria-label={gt`Description`}
-                placeholder={gt`Describe the change`}
-                value={draft.text}
-                onChange={(event) => setDraft({ ...draft, text: event.target.value })}
-                autoFocus
-              />
-            ) : data === null ? (
-              query.error === null ? (
-                <Spinner size="sm" />
-              ) : (
-                <Alert variant="error">
-                  <AlertDescription>{query.error}</AlertDescription>
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div
+        tabIndex={-1}
+        data-workspace-focus-default
+        className="min-h-0 flex-1 overflow-y-auto p-4 outline-none"
+      >
+        <div className="space-y-3">
+          {title === null ? (
+            <p dir="ltr" className="truncate text-xs text-muted-foreground">
+              {[data?.workspace, data?.stream].filter(Boolean).join(" · ")}
+            </p>
+          ) : (
+            <h2 className="text-sm font-medium">{title}</h2>
+          )}
+          {error === null ? null : (
+            <Alert variant="error">
+              <AlertDescription className="whitespace-pre-wrap">{error}</AlertDescription>
+            </Alert>
+          )}
+          {notices.length === 0 ? null : (
+            <Alert variant="info">
+              <AlertDescription className="whitespace-pre-wrap">
+                {notices.join("\n")}
+              </AlertDescription>
+            </Alert>
+          )}
+          {preview !== null ? (
+            <>
+              {preview.warnings.length === 0 ? null : (
+                <Alert variant="warning">
+                  <AlertDescription className="whitespace-pre-wrap">
+                    {preview.warnings.join("\n")}
+                  </AlertDescription>
                 </Alert>
-              )
-            ) : (
-              <>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={disabled}
-                    onClick={() => void perform({ type: "sync" })}
-                  >
-                    <T>Get latest</T>
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={disabled}
-                    onClick={() => void perform({ type: "find", change: "default" })}
-                  >
-                    <T>Find changed files</T>
-                  </Button>
-                  {data.streams === undefined ? null : (
-                    <Menu>
-                      <MenuTrigger
-                        render={<Button variant="outline" size="xs" disabled={disabled} />}
-                      >
-                        <T>Switch stream</T>
-                      </MenuTrigger>
-                      <MenuPopup>
-                        {data.streams
-                          .filter((stream) => stream !== data.stream)
-                          .map((stream) => (
-                            <MenuItem
-                              key={stream}
-                              onClick={() => void perform({ type: "switchStream", stream })}
-                            >
-                              <span dir="ltr">{stream}</span>
-                            </MenuItem>
-                          ))}
-                      </MenuPopup>
-                    </Menu>
-                  )}
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={disabled}
-                    onClick={() =>
-                      startDraft({
-                        title: gt`New changelist`,
-                        text: "",
-                        complete: (description) => ({
-                          type: "create",
-                          description,
-                          ...(current.size === 0 ? {} : { files: [...current] }),
-                        }),
-                      })
-                    }
-                  >
-                    {current.size === 0 ? (
-                      <T>New changelist</T>
-                    ) : (
-                      <T>New changelist from selected</T>
-                    )}
-                  </Button>
-                  {isRunning ? <Spinner size="sm" /> : null}
-                </div>
-                {data.changelists.map((changelist) => (
-                  <ChangelistSection
-                    key={changelist.id}
-                    changelist={changelist}
-                    selected={current}
-                    disabled={disabled}
-                    onToggle={(path) => {
-                      const next = new Set(current);
-                      if (!next.delete(path)) next.add(path);
-                      setSelected(next);
-                    }}
-                    onAction={(action) => void perform(action)}
-                    onDraft={startDraft}
-                  />
+              )}
+              {hasNothingToDo ? (
+                <p className="text-sm text-muted-foreground">
+                  <T>There is nothing to do.</T>
+                </p>
+              ) : null}
+              <ul>
+                {preview.files.map((file) => (
+                  <FileRow key={file.path} file={file} />
                 ))}
-              </>
-            )}
-          </div>
-        </DialogPanel>
-        {preview === null && draft === null ? null : (
-          <DialogFooter variant="bare">
-            <Button variant="outline" size="sm" disabled={isRunning} onClick={back}>
-              <T>Back</T>
+              </ul>
+              <ShownFiles shown={preview.files.length} total={preview.fileCount} />
+            </>
+          ) : draft !== null ? (
+            <Textarea
+              aria-label={gt`Description`}
+              placeholder={gt`Describe the change`}
+              value={draft.text}
+              onChange={(event) => setDraft({ ...draft, text: event.target.value })}
+              autoFocus
+            />
+          ) : data === null ? (
+            query.error === null ? (
+              <Spinner size="sm" />
+            ) : (
+              <Alert variant="error">
+                <AlertDescription>{query.error}</AlertDescription>
+              </Alert>
+            )
+          ) : (
+            <>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={disabled}
+                  onClick={() => void perform({ type: "sync" })}
+                >
+                  <T>Get latest</T>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={disabled}
+                  onClick={() => void perform({ type: "find", change: "default" })}
+                >
+                  <T>Find changed files</T>
+                </Button>
+                {data.streams === undefined ? null : (
+                  <Menu>
+                    <MenuTrigger
+                      render={<Button variant="outline" size="xs" disabled={disabled} />}
+                    >
+                      <T>Switch stream</T>
+                    </MenuTrigger>
+                    <MenuPopup>
+                      {data.streams
+                        .filter((stream) => stream !== data.stream)
+                        .map((stream) => (
+                          <MenuItem
+                            key={stream}
+                            onClick={() => void perform({ type: "switchStream", stream })}
+                          >
+                            <span dir="ltr">{stream}</span>
+                          </MenuItem>
+                        ))}
+                    </MenuPopup>
+                  </Menu>
+                )}
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={disabled}
+                  onClick={() =>
+                    startDraft({
+                      title: gt`New changelist`,
+                      text: "",
+                      complete: (description) => ({
+                        type: "create",
+                        description,
+                        ...(current.size === 0 ? {} : { files: [...current] }),
+                      }),
+                    })
+                  }
+                >
+                  {current.size === 0 ? <T>New changelist</T> : <T>New changelist from selected</T>}
+                </Button>
+                {isRunning ? <Spinner size="sm" /> : null}
+              </div>
+              {data.changelists.map((changelist) => (
+                <ChangelistSection
+                  key={changelist.id}
+                  changelist={changelist}
+                  selected={current}
+                  disabled={disabled}
+                  onToggle={(path) => {
+                    const next = new Set(current);
+                    if (!next.delete(path)) next.add(path);
+                    setSelected(next);
+                  }}
+                  onAction={(action) => void perform(action)}
+                  onDraft={startDraft}
+                />
+              ))}
+            </>
+          )}
+        </div>
+      </div>
+      {preview === null && draft === null ? null : (
+        <div className="flex shrink-0 justify-end gap-2 border-t border-border/60 px-4 py-3">
+          <Button variant="outline" size="sm" disabled={isRunning} onClick={back}>
+            <T>Back</T>
+          </Button>
+          {hasNothingToDo ? null : preview !== null ? (
+            <Button
+              size="sm"
+              variant={losesWork(preview.action) ? "destructive" : "default"}
+              disabled={disabled}
+              onClick={() => void perform(preview.action, preview.confirm)}
+            >
+              {isRunning ? <Spinner size="sm" /> : null}
+              {title}
             </Button>
-            {hasNothingToDo ? null : preview !== null ? (
-              <Button
-                size="sm"
-                variant={losesWork(preview.action) ? "destructive" : "default"}
-                disabled={disabled}
-                onClick={() => void perform(preview.action, preview.confirm)}
-              >
-                {isRunning ? <Spinner size="sm" /> : null}
-                {title}
-              </Button>
-            ) : draft !== null ? (
-              <Button
-                size="sm"
-                disabled={disabled || draft.text.trim() === ""}
-                onClick={() => void perform(draft.complete(draft.text.trim()))}
-              >
-                {isRunning ? <Spinner size="sm" /> : null}
-                <T>Continue</T>
-              </Button>
-            ) : null}
-          </DialogFooter>
-        )}
-      </DialogPopup>
-    </Dialog>
+          ) : draft !== null ? (
+            <Button
+              size="sm"
+              disabled={disabled || draft.text.trim() === ""}
+              onClick={() => void perform(draft.complete(draft.text.trim()))}
+            >
+              {isRunning ? <Spinner size="sm" /> : null}
+              <T>Continue</T>
+            </Button>
+          ) : null}
+        </div>
+      )}
+    </div>
   );
 }

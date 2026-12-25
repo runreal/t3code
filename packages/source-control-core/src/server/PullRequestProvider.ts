@@ -115,6 +115,8 @@ export interface ProviderChangeRequest {
   readonly checksState?: PullRequestChecksState | null | undefined;
   /** Absent where the host has no private change requests or names no visibility. */
   readonly visibility?: PullRequestVisibility;
+  /** The host's own name for the state, where it knows more states than `state` does. */
+  readonly hostState?: string;
 }
 
 export interface ProviderChangeRequestSummary {
