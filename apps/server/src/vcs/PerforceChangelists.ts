@@ -637,11 +637,14 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
         const replaced = files.filter((file) =>
           shelved.some((other) => other.depotFile === file.depotFile),
         ).length;
+        const kept = shelved.length - replaced;
         return {
           action,
           files: files.map(listed),
-          warnings:
-            replaced === 0 ? [] : [`Replaces ${countFiles(replaced, " on the shelf now.")}`],
+          warnings: [
+            ...(replaced === 0 ? [] : [`Replaces ${countFiles(replaced, " on the shelf now.")}`]),
+            ...(kept === 0 ? [] : [countFiles(kept, " shelved earlier will stay on the shelf.")]),
+          ],
           execute: Effect.gen(function* () {
             const target =
               id === "default"
@@ -659,6 +662,8 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
           }),
         } satisfies Plan;
       }
+      case "requestReview":
+        return yield* refuse("Reviews are requested from the workspace's Swarm server.");
       case "unshelve": {
         const args = ["-s", p4s.changeArg(action.change), ...change(action.into)];
         const preview = yield* runCommand("unshelve", ["-n", ...args], PREVIEW_TIMEOUT);

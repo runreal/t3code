@@ -5,7 +5,6 @@ import { MessageSquareDiffIcon } from "lucide-react";
 import { useState } from "react";
 
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
-import { useProjects } from "~/state/entities";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -115,17 +114,15 @@ function ReviewRow(props: { entry: PullRequestListEntry; onSelect: () => void })
 export function SwarmReviewList(props: {
   environmentId: EnvironmentId;
   projectId: ProjectId;
+  /** The project's Perforce server names a Swarm server. */
+  hasSwarm: boolean;
   onSelect: (review: number) => void;
 }) {
-  const { environmentId, projectId } = props;
+  const { environmentId, projectId, hasSwarm } = props;
   const gt = useGT();
   const [scope, setScope] = useState<Scope>("all");
   const [state, setState] = useState<PullRequestListState>("open");
   const [limit, setLimit] = useState(PAGE);
-  const project = useProjects().find(
-    (candidate) => candidate.id === projectId && candidate.environmentId === environmentId,
-  );
-  const hasSwarm = project?.repositoryIdentity?.provider === "swarm";
   const query = useEnvironmentQuery(
     hasSwarm
       ? pullRequestEnvironment.list({

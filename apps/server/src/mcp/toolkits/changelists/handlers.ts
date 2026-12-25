@@ -1,9 +1,13 @@
+import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { changelistActionNeedsPreview } from "@t3tools/contracts/changelists";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
+import { sourceControlDefinitions } from "../../../sourceControl/sourceControlDefinitions.ts";
+import { threadPullRequestKeyOf } from "../../../sourceControl/threadPullRequests.ts";
 import * as WorkspaceChangelists from "../../../vcs/WorkspaceChangelists.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { assertFullAccess, readThread, unavailable } from "../../threadAccess.ts";
@@ -28,6 +32,28 @@ const callerWorkspace = Effect.fn("ChangelistsToolkit.callerWorkspace")(function
     });
   }
   return { caller, cwd: thread.worktreePath ?? project.value.workspaceRoot };
+});
+
+const linkReview = Effect.fn("ChangelistsToolkit.linkReview")(function* (
+  threadId: ThreadId,
+  url: string,
+) {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const target = sourceControlDefinitions.parseChangeRequestUrl(url)?.link;
+  if (target === undefined) return yield* Effect.die("not a review address");
+  yield* threads.dispatch({
+    type: "thread.pull-request.link",
+    // Stable, so a later version of the review does not bring back a link that was removed.
+    commandId: CommandId.make(
+      `server:thread-review-request:${threadId}:${threadPullRequestKeyOf(target)}`,
+    ),
+    threadId,
+    host: target.host,
+    repository: target.repository,
+    number: target.number,
+    url,
+    source: "created",
+  });
 });
 
 export const layer = McpToolAccess.toLayer(ChangelistsToolkit, {
@@ -59,7 +85,17 @@ export const layer = McpToolAccess.toLayer(ChangelistsToolkit, {
         });
       }
       const changelists = yield* WorkspaceChangelists.WorkspaceChangelists;
-      return firstFiles(yield* changelists.run({ ...input, cwd }));
+      const result = firstFiles(yield* changelists.run({ ...input, cwd }));
+      if (result._tag !== "Done" || result.review === undefined) return result;
+      return yield* linkReview(caller.projection.thread.id, result.review.url).pipe(
+        Effect.as(result),
+        Effect.catchCause(() =>
+          Effect.succeed({
+            ...result,
+            warnings: [...result.warnings, "The review was not linked to this thread."],
+          }),
+        ),
+      );
     }),
   ),
 });

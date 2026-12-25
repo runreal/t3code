@@ -48,7 +48,7 @@ const PerforceReadTool = Tool.make("perforce_read", {
 const PerforceRunTool = Tool.make("perforce_run", {
   ...shared,
   description:
-    "Act on this thread's Perforce workspace. Prefer it to `p4` in a shell. Synced files are read-only: `open` them before you edit. `open`, `create`, `describe` and `move` run at once. Every other action first returns a `Preview`; check it, then call again with its `action` and `confirm`. When files need resolving, `resolve` with `merge` first; for what is left use `markers`, edit out the markers, and keep what both sides meant. Submit, sync, switch streams, or revert or replace work you did not make only when the user asks.",
+    "Act on this thread's Perforce workspace. Prefer it to `p4` in a shell. Synced files are read-only: `open` them before you edit. `open`, `create`, `describe` and `move` run at once. `requestReview` shelves a changelist for a Swarm review, or updates the review it has, and links the review to this thread. Every other action first returns a `Preview`; check it, then call again with its `action` and `confirm`. When files need resolving, `resolve` with `merge` first; for what is left use `markers`, edit out the markers, and keep what both sides meant. Submit, request a review, sync, switch streams, or revert or replace work you did not make only when the user asks.",
   parameters: Schema.Struct({
     action: ChangelistAction,
     confirm: ChangelistRunInput.fields.confirm,

@@ -7839,7 +7839,7 @@ packages:
     engines: {node: '>=24'}
 
   '@rip4/swarm@file:vendor/rip4/rip4-swarm-0.0.2.tgz':
-    resolution: {integrity: sha512-e6a8XS6VnFNjnwbgDMlTfNelb4S3b8HS2CRQxTILj0FjyI+4LBRM0DVmi7uIQjJDVNDdxLRPoXIeq7rVzff8aw==, tarball: file:vendor/rip4/rip4-swarm-0.0.2.tgz}
+    resolution: {integrity: sha512-FC1VodXK4zaXhrjUBoBvfV2g0Qw6avmn20sSrlP0wUdWb0ss7CcyUbcEK3nt2RsBT3Kaq51sVUD+I0uUACR7GA==, tarball: file:vendor/rip4/rip4-swarm-0.0.2.tgz}
     version: 0.0.2
     engines: {node: '>=24'}
 

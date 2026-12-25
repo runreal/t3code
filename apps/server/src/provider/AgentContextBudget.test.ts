@@ -94,6 +94,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as VcsProjectConfig from "../vcs/VcsProjectConfig.ts";
+import * as SwarmConnections from "../sourceControl/swarm/SwarmConnections.ts";
 import * as WorkspaceChangelists from "../vcs/WorkspaceChangelists.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as WorkflowForge from "../workflows/WorkflowForge.ts";
@@ -291,6 +292,7 @@ const layerVcsStatusAndTasks = Layer.mergeAll(
 ).pipe(Layer.provideMerge(layerGitWorkflow));
 
 const layerWithChangelists = WorkspaceChangelists.layer.pipe(
+  Layer.provide(SwarmConnections.layer),
   Layer.provideMerge(layerVcsStatusAndTasks),
 );
 

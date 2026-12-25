@@ -10,6 +10,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import * as SwarmReviewRequests from "../sourceControl/swarm/swarmReviewRequests.ts";
 import { withGitCheckoutLease } from "../workspace/workspaceLease.ts";
 import * as VcsDriverRegistry from "./VcsDriverRegistry.ts";
 import * as VcsStatusBroadcaster from "./VcsStatusBroadcaster.ts";
@@ -30,6 +31,7 @@ export class WorkspaceChangelists extends Context.Service<
 const make = Effect.gen(function* () {
   const registry = yield* VcsDriverRegistry.VcsDriverRegistry;
   const statuses = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+  const requestReview = yield* SwarmReviewRequests.make;
 
   const changelistsIn = Effect.fnUntraced(function* (operation: string, cwd: string) {
     const failure = (cause?: unknown) =>
@@ -49,7 +51,11 @@ const make = Effect.gen(function* () {
     }),
     run: Effect.fn("WorkspaceChangelists.run")(function* (input, beforeWrite = Effect.void) {
       const changelists = yield* changelistsIn(input.action.type, input.cwd);
-      const run = changelists.run(input, beforeWrite);
+      const { action } = input;
+      const run =
+        action.type === "requestReview"
+          ? requestReview(changelists, { ...input, action }, beforeWrite)
+          : changelists.run(input, beforeWrite);
       if (input.confirm === undefined && changelistActionNeedsPreview(input.action))
         return yield* run;
       return yield* withGitCheckoutLease(input.cwd, run).pipe(

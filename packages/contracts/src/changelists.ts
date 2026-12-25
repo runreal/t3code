@@ -139,6 +139,19 @@ export const ChangelistAction = Schema.Union([
     files,
     description: newDescription,
   }),
+  Schema.Struct({
+    type: Schema.Literal("requestReview").annotate({
+      description:
+        "Shelve the changelist and request a Swarm review of it, or add a version to the review it has.",
+    }),
+    change: ChangelistId,
+    description: newDescription,
+    reviewers: Schema.optionalKey(
+      Schema.Array(NonBlankString)
+        .check(Schema.isMinLength(1), Schema.isMaxLength(100))
+        .annotate({ description: "Perforce user names. Only added, never removed." }),
+    ),
+  }),
   Schema.Struct({ type: Schema.Literal("unshelve"), change, into: ChangelistId }),
   Schema.Struct({ type: Schema.Literal("deleteShelf"), change }),
   Schema.Struct({
@@ -192,6 +205,10 @@ export const ChangelistRunResult = Schema.Union([
     ...outcome,
     /** The changelist it made or submitted. */
     change: Schema.optionalKey(PositiveInt),
+    /** The Swarm review it requested or added a version to. */
+    review: Schema.optionalKey(
+      Schema.Struct({ number: PositiveInt, url: Schema.String, created: Schema.Boolean }),
+    ),
   }),
 ]);
 export type ChangelistRunResult = typeof ChangelistRunResult.Type;

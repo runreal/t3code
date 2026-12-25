@@ -592,7 +592,12 @@ const layerVcs = Layer.empty.pipe(
     SourceControlSignIn.layer.pipe(Layer.provide(layerSourceControlProviderRegistry)),
   ),
   Layer.provideMerge(layerProjectCloneTracker),
-  Layer.provideMerge(WorkspaceChangelists.layer.pipe(Layer.provide(layerVcsDriverRegistry))),
+  Layer.provideMerge(
+    WorkspaceChangelists.layer.pipe(
+      Layer.provide(layerVcsDriverRegistry),
+      Layer.provide(SwarmConnections.layer),
+    ),
+  ),
   Layer.provideMerge(
     VcsStatusBroadcaster.layer.pipe(
       Layer.provide(layerGitWorkflow),

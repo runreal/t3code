@@ -85,9 +85,19 @@ If your Perforce server names a Swarm server, **Reviews** in the Perforce panel 
 - link a review to the thread, which then shows its state
 - send a comment to the agent, with **Fix** or **Add to chat**
 
-Agents can do the same with T3 Code's pull request tools.
+Agents can do the same with T3 Code's pull request tools. In a thread with **Full access** they can also request a review.
 
-To set it up:
+### Request a review
+
+1. Select **Request review** on a changelist. The default changelist asks for a description first, and its files move to a new changelist.
+2. Check the files, then select **Request review** again. T3 Code shelves them, requests the review, links it to the thread and opens it.
+3. Add reviewers with the button beside **Reviewers**.
+
+If the changelist has a review already, the same button adds a version to it.
+
+A changelist cannot be submitted while it has a shelf. Delete the shelf first, with **…** on the changelist.
+
+### Set up Swarm
 
 1. An administrator sets the `P4.Swarm.URL` property on the Perforce server, as for P4V. The address must use HTTPS.
 2. On the machine that runs T3 Code, sign in with `p4 login -a`. Swarm runs on another machine, so it needs a ticket that works on every host.
@@ -105,7 +115,6 @@ Good to know:
 
 ## Not available yet
 
-- Requesting a Swarm review of a changelist from T3 Code: do that in Swarm or P4V
 - Rewinding files to an earlier turn. T3 Code only does that in a thread's own worktree, so **Edit from here** rewinds the conversation and keeps your files.
 - Comparing both sides of a conflict next to each other: use P4V for that
 - A separate workspace for each thread: threads in one project share its files

@@ -27,6 +27,9 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/men
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 
+export type RequestedReview = NonNullable<
+  Extract<ChangelistRunResult, { readonly _tag: "Done" }>["review"]
+>;
 type Preview = Extract<ChangelistRunResult, { readonly _tag: "Preview" }>;
 
 /** An action that still needs a description, which then completes it. */
@@ -48,6 +51,7 @@ const ACTION_TITLES: Readonly<Record<ChangelistAction["type"], string>> = {
   shelve: msg("Shelve files"),
   unshelve: msg("Unshelve files"),
   deleteShelf: msg("Delete shelf"),
+  requestReview: msg("Request review"),
   submit: msg("Submit changelist"),
   sync: msg("Get latest"),
   switchStream: msg("Switch stream"),
@@ -101,6 +105,7 @@ function ChangelistSection(props: {
   changelist: Changelist;
   selected: ReadonlySet<string>;
   disabled: boolean;
+  canRequestReview: boolean;
   onToggle: (path: string) => void;
   onAction: (action: ChangelistAction) => void;
   onDraft: (draft: Draft) => void;
@@ -130,6 +135,14 @@ function ChangelistSection(props: {
           complete: (text) => ({ type: "shelve", change: id, description: text, ...named }),
         })
       : onAction({ type: "shelve", change: id, ...named });
+  const requestReview = () =>
+    id === "default"
+      ? onDraft({
+          title: gt`Request review`,
+          text: "",
+          complete: (text) => ({ type: "requestReview", change: id, description: text }),
+        })
+      : onAction({ type: "requestReview", change: id });
   const submit = () =>
     id === "default"
       ? onDraft({
@@ -260,6 +273,11 @@ function ChangelistSection(props: {
             <T>Move selected here</T>
           </Button>
         ) : null}
+        {props.canRequestReview && isEmpty && hasShelf ? (
+          <Button variant="outline" size="xs" disabled={props.disabled} onClick={requestReview}>
+            <T>Request review</T>
+          </Button>
+        ) : null}
         {isEmpty ? null : (
           <>
             <Button
@@ -273,6 +291,16 @@ function ChangelistSection(props: {
             <Button variant="outline" size="xs" disabled={props.disabled} onClick={shelve}>
               {chosen.length === 0 ? <T>Shelve</T> : <T>Shelve selected</T>}
             </Button>
+            {props.canRequestReview ? (
+              <Button
+                variant="outline"
+                size="xs"
+                disabled={props.disabled || chosen.length > 0}
+                onClick={requestReview}
+              >
+                <T>Request review</T>
+              </Button>
+            ) : null}
             <Button size="xs" disabled={props.disabled || chosen.length > 0} onClick={submit}>
               <T context="verb, submit a Perforce changelist">Submit</T>
             </Button>
@@ -289,6 +317,10 @@ export function ChangelistsView(props: {
   cwd: string;
   /** Changes when an agent or the user changes files, so the list is read again. */
   workspaceRevision: string | null;
+  /** Absent where the server names no Swarm to request a review from. */
+  onReviewRequested:
+    | ((review: RequestedReview, warnings: ReadonlyArray<string>) => void)
+    | undefined;
 }) {
   const { environmentId, cwd } = props;
   const gt = useGT();
@@ -355,6 +387,9 @@ export function ChangelistsView(props: {
       ...result.value.warnings,
     ]);
     query.refresh();
+    if (result.value.review !== undefined) {
+      props.onReviewRequested?.(result.value.review, result.value.warnings);
+    }
   };
   const startDraft = (next: Draft) => {
     setError(null);
@@ -503,6 +538,7 @@ export function ChangelistsView(props: {
                   changelist={changelist}
                   selected={current}
                   disabled={disabled}
+                  canRequestReview={props.onReviewRequested !== undefined}
                   onToggle={(path) => {
                     const next = new Set(current);
                     if (!next.delete(path)) next.add(path);

@@ -1,12 +1,18 @@
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { T, useGT } from "gt-react";
+import { getMessages, msg, T, useGT } from "gt-react";
 
 import type { DraftId } from "~/composerDraftStore";
+import { usePullRequestLinking } from "~/hooks/usePullRequestLinking";
 import { type RightPanelSurface, useRightPanelStore } from "~/rightPanelStore";
 
+import { useProjects, useQuietThreadShellSelector } from "~/state/entities";
+import { pullRequestEnvironment } from "~/state/pullRequests";
+import { useAtomCommand } from "~/state/use-atom-command";
+
+import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { ChangelistsView } from "./ChangelistsView";
+import { ChangelistsView, type RequestedReview } from "./ChangelistsView";
 import { SwarmReviewList } from "./SwarmReviewList";
 import { SwarmReviewPanel } from "./SwarmReviewPanel";
 
@@ -23,6 +29,36 @@ export function PerforcePanel(props: {
   const { environmentId, threadRef, projectId, cwd, surface } = props;
   const gt = useGT();
   const show = useRightPanelStore((state) => state.showPerforce);
+  const hasSwarm = useProjects().some(
+    (project) =>
+      project.id === projectId &&
+      project.environmentId === environmentId &&
+      project.repositoryIdentity?.provider === "swarm",
+  );
+  const linking = usePullRequestLinking(environmentId);
+  const threadShell = useQuietThreadShellSelector(threadRef, (shell) => shell);
+  const invalidate = useAtomCommand(pullRequestEnvironment.invalidate, { reportFailure: false });
+  const openRequested = async (review: RequestedReview, warnings: ReadonlyArray<string>) => {
+    const messages = await getMessages();
+    toastManager.add({
+      type: warnings.length === 0 ? "success" : "warning",
+      title: review.created
+        ? messages(msg`Requested review ${{ number: review.number }}`)
+        : messages(msg`Updated review ${{ number: review.number }}`),
+      ...(warnings.length === 0 ? {} : { description: warnings.join("\n") }),
+    });
+    // The review can have been read before it had this version.
+    await invalidate({ environmentId, input: {} });
+    show(threadRef, { view: "reviews", review: review.number });
+    // A new thread has nothing to link to yet; the review offers it once there is.
+    if (threadShell === null || linking.isLinked(threadShell, review.url)) return;
+    await linking.changeLink(threadRef, review.url, true).catch(() =>
+      toastManager.add({
+        type: "error",
+        title: messages(msg("Could not link the review")),
+      }),
+    );
+  };
   const view = surface.view ?? "changelists";
 
   if (view === "reviews" && surface.review !== undefined && projectId !== null) {
@@ -66,6 +102,7 @@ export function PerforcePanel(props: {
           <SwarmReviewList
             environmentId={environmentId}
             projectId={projectId}
+            hasSwarm={hasSwarm}
             onSelect={(review) => show(threadRef, { view: "reviews", review })}
           />
         )
@@ -74,6 +111,9 @@ export function PerforcePanel(props: {
           environmentId={environmentId}
           cwd={cwd}
           workspaceRevision={props.workspaceRevision}
+          onReviewRequested={
+            hasSwarm ? (review, warnings) => void openRequested(review, warnings) : undefined
+          }
         />
       )}
     </div>
