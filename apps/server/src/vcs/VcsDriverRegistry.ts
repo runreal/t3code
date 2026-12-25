@@ -5,7 +5,10 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+
+import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 
 import {
   type VcsDriverKind,
@@ -14,6 +17,8 @@ import {
   VcsUnsupportedOperationError,
 } from "@t3tools/contracts/vcs";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
+import * as PerforceConnections from "./PerforceConnections.ts";
+import * as PerforceVcsDriver from "./PerforceVcsDriver.ts";
 import * as VcsProjectConfig from "./VcsProjectConfig.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
@@ -44,10 +49,6 @@ export class VcsDriverRegistry extends Context.Service<
   }
 >()("t3/vcs/VcsDriverRegistry") {}
 
-function normalizeDetectionKind(requestedKind: VcsDriverKind | "auto"): VcsDriverKind {
-  return requestedKind === "auto" || requestedKind === "unknown" ? "git" : requestedKind;
-}
-
 function detectionCacheKey(cwd: string, kind: VcsDriverKind): string {
   return `${kind}\0${cwd}`;
 }
@@ -68,9 +69,18 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const projectConfig = yield* VcsProjectConfig.VcsProjectConfig;
   const git = yield* GitVcsDriver.makeVcsDriver;
+  const flags = Option.getOrUndefined(yield* Effect.serviceOption(FeatureFlags.FeatureFlags));
   const drivers: Partial<Record<VcsDriverKind, VcsDriver.VcsDriver["Service"]>> = {
     git,
+    ...(flags?.perforce ? { perforce: yield* PerforceVcsDriver.makeVcsDriver() } : {}),
   };
+  const normalizeDetectionKind = (requestedKind: VcsDriverKind | "auto"): VcsDriverKind =>
+    requestedKind === "auto" ||
+    requestedKind === "unknown" ||
+    // With its flag off, a folder that asks for Perforce is read as it was before.
+    (requestedKind === "perforce" && drivers.perforce === undefined)
+      ? "git"
+      : requestedKind;
 
   const get: VcsDriverRegistry["Service"]["get"] = (kind) => {
     const driver = drivers[kind];
@@ -217,4 +227,5 @@ const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(VcsDriverRegistry, make).pipe(
   Layer.provide(VcsProjectConfig.layer),
+  Layer.provide(PerforceConnections.layer.pipe(Layer.provide(PerforceConnections.layerTransports))),
 );

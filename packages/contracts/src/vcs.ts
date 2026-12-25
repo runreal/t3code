@@ -1,7 +1,11 @@
 import * as Schema from "effect/Schema";
 import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
-export const VcsDriverKind = Schema.Literals(["git", "jj", "unknown"]);
+/**
+ * Clients decode this strictly, so one released before a kind was added rejects the whole message.
+ * Only kinds those clients know may go to a client; `VcsWorkspaceStatus.kind` carries the others.
+ */
+export const VcsDriverKind = Schema.Literals(["git", "jj", "perforce", "unknown"]);
 export type VcsDriverKind = typeof VcsDriverKind.Type;
 
 export const VcsFreshnessSource = Schema.Literals([

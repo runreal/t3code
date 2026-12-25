@@ -3,7 +3,13 @@ import type * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
 
 import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
-import type { VcsInitInput } from "@t3tools/contracts/git";
+import type { VcsInitInput, VcsStatusLocalResult } from "@t3tools/contracts/git";
+import type {
+  ReviewDiffFileContentsInput,
+  ReviewDiffFileContentsResult,
+  ReviewDiffPreviewInput,
+  ReviewDiffPreviewResult,
+} from "@t3tools/contracts/review";
 import type {
   VcsError,
   VcsListRemotesResult,
@@ -149,6 +155,17 @@ export interface VcsCheckpointOps {
   ) => Effect.Effect<void, VcsError>;
 }
 
+/** Reads that GitManager and GitVcsDriver serve for Git, for a driver of another kind. */
+export interface VcsWorkspaceOps {
+  readonly localStatus: (cwd: string) => Effect.Effect<VcsStatusLocalResult, VcsError>;
+  readonly getReviewDiffPreview: (
+    input: ReviewDiffPreviewInput,
+  ) => Effect.Effect<ReviewDiffPreviewResult, VcsError>;
+  readonly getReviewDiffFileContents: (
+    input: ReviewDiffFileContentsInput,
+  ) => Effect.Effect<ReviewDiffFileContentsResult, VcsError>;
+}
+
 export class VcsDriver extends Context.Service<
   VcsDriver,
   {
@@ -156,6 +173,8 @@ export class VcsDriver extends Context.Service<
       input: Omit<VcsProcess.VcsProcessInput, "command">,
     ) => Effect.Effect<VcsProcess.VcsProcessOutput, VcsError>;
     readonly checkpoints: VcsCheckpointOps;
+    /** Absent for Git. */
+    readonly workspace?: VcsWorkspaceOps;
     readonly detectRepository: (
       cwd: string,
     ) => Effect.Effect<VcsRepositoryIdentity | null, VcsError>;

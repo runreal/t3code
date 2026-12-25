@@ -445,6 +445,9 @@ export default function DiffPanel({
     savedGitRepository ?? (threadFolderIsRepo ? null : (gitRepositories[0] ?? null));
   const gitCwd = gitRepositoryResolving ? null : (gitRepository?.cwd ?? activeCwd);
   const isGitRepo = threadFolderIsRepo || gitRepository !== null;
+  // Another system's checkout, such as a Perforce workspace, has only its open files to show.
+  const isOtherWorkspace = !isGitRepo && gitStatusData?.workspace !== undefined;
+  const hasLocalDiff = isGitRepo || isOtherWorkspace;
   const turnDiffSummaries = useThreadCheckpointSummaries(threadRef);
   const orderedTurnDiffSummaries = turnDiffSummaries.toSorted((left, right) => {
     if (left.checkpointTurnCount !== right.checkpointTurnCount) {
@@ -541,11 +544,13 @@ export default function DiffPanel({
   }, [toolCallRolledBack, threadRef]);
 
   const selectedRunId = diffSelection.kind === "turn" ? diffSelection.turnId : null;
-  const selectedGitScope =
-    diffSelection.kind === "unstaged" || diffSelection.kind === "commit"
+  const selectedGitScope = isOtherWorkspace
+    ? "unstaged"
+    : diffSelection.kind === "unstaged" || diffSelection.kind === "commit"
       ? diffSelection.kind
       : "branch";
-  const selectedCommitSha = diffSelection.kind === "commit" ? diffSelection.sha : null;
+  const selectedCommitSha =
+    diffSelection.kind === "commit" && !isOtherWorkspace ? diffSelection.sha : null;
   const selectedBaseRef =
     diffSelection.kind === "branch" || diffSelection.kind === "commit"
       ? diffSelection.baseRef
@@ -637,7 +642,8 @@ export default function DiffPanel({
             : {}),
         }
       : undefined;
-  const canRefreshGitDiff = isGitRepo && isGitSelection && activeThread != null && gitCwd != null;
+  const canRefreshGitDiff =
+    hasLocalDiff && isGitSelection && activeThread != null && gitCwd != null;
   // The repository the preview reads; the same query as the thread folder's when they match.
   const gitCwdStatusQuery = useEnvironmentQuery(
     branchDiffPreviewInput && selectedCommitSha === null && activeThread && gitCwd
@@ -719,9 +725,11 @@ export default function DiffPanel({
   const selectedGitScopeLabel =
     selectedCommitSha !== null
       ? (selectedCommitSubject ?? gt`Commit ${{ sha: selectedCommitSha.slice(0, 7) }}`)
-      : selectedGitScope === "unstaged"
-        ? gt`Uncommitted`
-        : gt`Changes`;
+      : isOtherWorkspace
+        ? gt`Opened files`
+        : selectedGitScope === "unstaged"
+          ? gt`Uncommitted`
+          : gt`Changes`;
   const selectedTurnLabel = gt`Turn ${{ count: selectedCheckpointTurnCount ?? "?" }}`;
   const selectedScopeLabel = toolCallSelection
     ? gt`Tool call`
@@ -1386,15 +1394,15 @@ export default function DiffPanel({
             <DropdownMenuRadioGroup value={selectedScopeValue} onValueChange={selectScopeValue}>
               {turnDiffsOnly ? null : (
                 <>
-                  <DropdownMenuRadioItem value="branch" closeOnClick>
-                    <span>
-                      <T>Changes</T>
-                    </span>
-                  </DropdownMenuRadioItem>
+                  {isOtherWorkspace ? null : (
+                    <DropdownMenuRadioItem value="branch" closeOnClick>
+                      <span>
+                        <T>Changes</T>
+                      </span>
+                    </DropdownMenuRadioItem>
+                  )}
                   <DropdownMenuRadioItem value="unstaged" closeOnClick>
-                    <span>
-                      <T>Uncommitted</T>
-                    </span>
+                    <span>{isOtherWorkspace ? <T>Opened files</T> : <T>Uncommitted</T>}</span>
                   </DropdownMenuRadioItem>
                 </>
               )}
@@ -1441,7 +1449,7 @@ export default function DiffPanel({
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
             ) : null}
-            {turnDiffsOnly ? null : (
+            {turnDiffsOnly || isOtherWorkspace ? null : (
               <DropdownMenuSub
                 onOpenChange={(open) => {
                   setOpenCommitMenu(open ? (branchCommitsQuery.data ?? null) : null);
@@ -1953,7 +1961,7 @@ export default function DiffPanel({
         <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">
           <T>Select a thread to inspect turn diffs.</T>
         </div>
-      ) : !isGitRepo && !hasRepositoryChanges && !toolCallSelection ? (
+      ) : !hasLocalDiff && !hasRepositoryChanges && !toolCallSelection ? (
         <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">
           <T>Turn diffs are unavailable because this project is not a git repository.</T>
         </div>

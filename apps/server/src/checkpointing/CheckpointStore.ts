@@ -135,7 +135,7 @@ export const make = Effect.gen(function* () {
       const project = yield* projects.findActiveByWorkspaceRoot(cwd);
       if (Option.isNone(project)) return;
       const root = project.value.workspaceRoot;
-      const handle = yield* vcsRegistry.detect({ cwd: root });
+      const handle = yield* vcsRegistry.detect({ cwd: root, requestedKind: "git" });
       yield* handle?.driver.checkpoints.prepareCheckpoint?.(root) ?? Effect.void;
     },
     (effect) =>
@@ -150,7 +150,8 @@ export const make = Effect.gen(function* () {
   const resolveCheckpoints = Effect.fn("CheckpointStore.resolveCheckpoints")(function* (
     cwd: string,
   ) {
-    const handle = yield* vcsRegistry.resolve({ cwd });
+    // Callers ask `isGitRepository` first; only Git stores checkpoints.
+    const handle = yield* vcsRegistry.resolve({ cwd, requestedKind: "git" });
     return handle.driver.checkpoints satisfies VcsCheckpointOps;
   });
 

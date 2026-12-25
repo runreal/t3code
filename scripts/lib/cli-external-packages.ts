@@ -8,6 +8,8 @@ const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   "node-pty",
   "ffi-rs",
   "@yuuang/",
+  // Starts its session host and worker from files beside its own modules.
+  "@rip4/",
   "@ff-labs/",
   "transcribe-cpp",
   "@transcribe-cpp/",

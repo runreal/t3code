@@ -226,8 +226,35 @@ const VcsStatusChangeRequest = Schema.Struct({
   updatedAt: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
+/** Why the status of a workspace could not be read. */
+export const VcsWorkspaceProblem = Schema.Literals([
+  "signed-out",
+  "untrusted-server",
+  "unreachable",
+  "no-workspace",
+  "missing-client",
+  "failed",
+]);
+export type VcsWorkspaceProblem = typeof VcsWorkspaceProblem.Type;
+
+/** A checkout of a version control system without Git's branches, commits and remotes. */
+export const VcsWorkspaceStatus = Schema.Struct({
+  /** Such as `perforce`. Open, so a new system does not break older clients. */
+  kind: TrimmedNonEmptyStringSchema,
+  /** The name of the workspace on its server; absent while it is unknown. */
+  name: Schema.optionalKey(TrimmedNonEmptyStringSchema),
+  /** The line of development it follows, such as a stream. */
+  stream: Schema.optionalKey(TrimmedNonEmptyStringSchema),
+  server: Schema.optionalKey(TrimmedNonEmptyStringSchema),
+  /** The open files are then unknown, not empty. */
+  problem: Schema.optionalKey(Schema.String),
+});
+export type VcsWorkspaceStatus = typeof VcsWorkspaceStatus.Type;
+
 const VcsStatusLocalShape = {
+  /** Whether this is a Git checkout. `workspace` describes any other kind, where this is false. */
   isRepo: Schema.Boolean,
+  workspace: Schema.optionalKey(VcsWorkspaceStatus),
   sourceControlProvider: Schema.optional(SourceControlProviderInfo),
   hasPrimaryRemote: Schema.Boolean,
   isDefaultRef: Schema.Boolean,

@@ -98,7 +98,7 @@ export const make = Effect.gen(function* () {
     yield* assertWorkspaceBoundCwd("ReviewService.getBranchCommits", input.cwd);
 
     const handle = yield* vcsRegistry.detect({ cwd: input.cwd, requestedKind: "auto" });
-    if (!handle) return { commits: [], truncated: false };
+    if (!handle || handle.driver.workspace) return { commits: [], truncated: false };
     if (handle.kind !== "git") {
       return yield* new VcsUnsupportedOperationError({
         operation: "ReviewService.getBranchCommits",
@@ -123,7 +123,7 @@ export const make = Effect.gen(function* () {
       };
     }
 
-    return yield* git.getReviewDiffPreview(input);
+    return yield* (handle.driver.workspace ?? git).getReviewDiffPreview(input);
   });
 
   const getDiffFileContents: ReviewService["Service"]["getDiffFileContents"] = Effect.fn(
@@ -132,6 +132,9 @@ export const make = Effect.gen(function* () {
     yield* assertWorkspaceBoundCwd("ReviewService.getDiffFileContents", input.cwd);
 
     const handle = yield* vcsRegistry.detect({ cwd: input.cwd, requestedKind: "auto" });
+    if (handle?.driver.workspace) {
+      return yield* handle.driver.workspace.getReviewDiffFileContents(input);
+    }
     if (handle?.kind !== "git") {
       return yield* new VcsUnsupportedOperationError({
         operation: "ReviewService.getDiffFileContents",

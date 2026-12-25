@@ -261,6 +261,13 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
           }),
       ),
     );
+    if (handle.kind !== "git") {
+      return yield* new GitManagerError({
+        operation,
+        cwd,
+        detail: "This action needs a Git repository.",
+      });
+    }
     return handle;
   });
 
@@ -283,6 +290,14 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
           }),
       ),
     );
+    if (handle.kind !== "git") {
+      return yield* new GitCommandError({
+        operation,
+        command: "vcs-route",
+        cwd,
+        detail: "This action needs a Git repository.",
+      });
+    }
     return handle;
   });
 
@@ -304,10 +319,7 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
             }),
         ),
       );
-      if (!handle) {
-        return false;
-      }
-      return true;
+      return handle?.kind === "git";
     },
   );
 
@@ -326,10 +338,23 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
           }),
       ),
     );
-    if (!handle) {
-      return false;
-    }
-    return true;
+    return handle?.kind === "git";
+  });
+
+  const workspaceLocalStatus = Effect.fn("GitWorkflowService.workspaceLocalStatus")(function* (
+    cwd: string,
+  ) {
+    const failure = (cause: VcsError) =>
+      new GitManagerError({
+        operation: "GitWorkflowService.localStatus",
+        cwd,
+        detail: "Failed to read the status of this workspace.",
+        cause,
+      });
+    const handle = yield* registry.detect({ cwd }).pipe(Effect.mapError(failure));
+    return handle?.driver.workspace
+      ? yield* handle.driver.workspace.localStatus(cwd).pipe(Effect.mapError(failure))
+      : nonRepositoryLocalStatus();
   });
 
   const routeGitManager =
@@ -391,7 +416,12 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
     status: Effect.fn("GitWorkflowService.status")(function (input) {
       return detectGitRepositoryForStatus("GitWorkflowService.status", input.cwd).pipe(
         Effect.flatMap((isGitRepository) =>
-          isGitRepository ? gitManager.status(input) : Effect.succeed(nonRepositoryStatus()),
+          isGitRepository
+            ? gitManager.status(input)
+            : Effect.map(workspaceLocalStatus(input.cwd), (local) => ({
+                ...nonRepositoryStatus(),
+                ...local,
+              })),
         ),
       );
     }),
@@ -400,7 +430,7 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
         Effect.flatMap((isGitRepository) =>
           isGitRepository
             ? gitManager.localStatus(input, options)
-            : Effect.succeed(nonRepositoryLocalStatus()),
+            : workspaceLocalStatus(input.cwd),
         ),
       );
     }),

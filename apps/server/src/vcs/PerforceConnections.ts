@@ -1,0 +1,201 @@
+import type { ConnectionSettings, P4, Transport } from "@rip4/p4";
+import type { VcsWorkspaceProblem } from "@t3tools/contracts/git";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as RcMap from "effect/RcMap";
+import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+
+import * as VcsProcess from "./VcsProcess.ts";
+
+// One status refresh follows another while a thread is open; a sign-in and a TLS handshake each
+// time would cost more than the read.
+const CONNECTION_IDLE_TTL = Duration.minutes(5);
+const COMMAND_TIMEOUT = Duration.seconds(30);
+const PROBE_TIMEOUT_MS = 10_000;
+
+export class PerforceError extends Schema.TaggedError<PerforceError>()("PerforceError", {
+  operation: Schema.String,
+  cwd: Schema.String,
+  problem: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {
+  override get message(): string {
+    return PROBLEM_DETAIL[this.problem as VcsWorkspaceProblem] ?? PROBLEM_DETAIL.failed;
+  }
+}
+
+const PROBLEM_DETAIL: Readonly<Record<VcsWorkspaceProblem, string>> = {
+  "signed-out": "Perforce needs a sign-in. Run p4 login on the server.",
+  "untrusted-server": "The Perforce server is not trusted. Run p4 trust on the server.",
+  unreachable: "The Perforce server did not answer.",
+  "no-workspace": "This folder is not in a Perforce workspace. Check P4CLIENT and P4CONFIG.",
+  "missing-client": "The p4 command was not found on the server.",
+  failed: "Perforce could not complete the request.",
+};
+
+export interface PerforceWorkspace {
+  readonly name: string;
+  /** The local folder that `//name/...` maps to. */
+  readonly root: string;
+  readonly stream: string | null;
+  readonly server: string | null;
+  /** Runs one operation of `@rip4/p4`; interrupting the effect cancels the command. */
+  readonly run: <A>(
+    operation: string,
+    evaluate: (p4: P4) => Promise<A>,
+  ) => Effect.Effect<A, PerforceError>;
+}
+
+/** Opens one session with a server; closed when nothing used it for a while. */
+export class PerforceTransports extends Context.Service<
+  PerforceTransports,
+  {
+    readonly open: (
+      settings: ConnectionSettings,
+    ) => Effect.Effect<Transport, PerforceError, Scope.Scope>;
+  }
+>()("t3/vcs/PerforceConnections/PerforceTransports") {}
+
+export class PerforceConnections extends Context.Service<
+  PerforceConnections,
+  {
+    /** The workspace that `p4` run in `cwd` would use. */
+    readonly workspace: (
+      cwd: string,
+    ) => Effect.Effect<PerforceWorkspace, PerforceError, Scope.Scope>;
+  }
+>()("t3/vcs/PerforceConnections") {}
+
+// Loaded on first use: most servers never see a Perforce workspace.
+const loadP4 = Effect.promise(() => import("@rip4/p4"));
+
+type P4Module = typeof import("@rip4/p4");
+
+function classify({ P4CommandError, authIssue, trustIssue }: P4Module, cause: unknown) {
+  if (!(cause instanceof Error)) return "failed";
+  if (cause instanceof P4CommandError) {
+    if (cause.messages.some((message) => authIssue(message) !== undefined)) return "signed-out";
+    if (trustIssue(cause) !== undefined) return "untrusted-server";
+  }
+  if ("code" in cause && cause.code === "ENOENT") return "missing-client";
+  // From P4API, the session host and the p4 command, in that order.
+  return /P4API connect failed|could not connect to|Connect to server failed|TCP connect to/.test(
+    cause.message,
+  )
+    ? "unreachable"
+    : "failed";
+}
+
+/** Everything a server session is bound to; workspace and folder change per command. */
+const sessionKey = ({ port, user, charset, host, env }: ConnectionSettings) =>
+  [port, user, charset, host, ...Object.entries(env ?? {}).flat()].join("\0");
+
+const makeTransports = Effect.gen(function* () {
+  const process = yield* VcsProcess.VcsProcess;
+  const isSingleExecutable = yield* HostProcess.IsExecutable;
+
+  /** Whether libp4x loads here. It crashes in its own process if it is broken. */
+  const nativeAvailable = yield* Effect.gen(function* () {
+    // Its session host runs on the current executable, which is then T3 Code itself.
+    if (isSingleExecutable) return false;
+    const { hostCommand } = yield* Effect.promise(() => import("@rip4/p4-native"));
+    const [command, ...args] = hostCommand();
+    const probe = yield* process.run({
+      operation: "PerforceConnections.probeNative",
+      command: command!,
+      args: [...args, "--probe"],
+      cwd: import.meta.dirname,
+      // Without it an Electron executable starts the application.
+      env: { ELECTRON_RUN_AS_NODE: "1" },
+      allowNonZeroExit: true,
+      timeoutMs: PROBE_TIMEOUT_MS,
+    });
+    return probe.exitCode === 0;
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logDebug("The native Perforce library is unavailable; using p4.", cause).pipe(
+        Effect.as(false),
+      ),
+    ),
+    Effect.cached,
+  );
+
+  return PerforceTransports.of({
+    open: Effect.fn("PerforceTransports.open")(function* (settings) {
+      const native = yield* nativeAvailable;
+      return yield* Effect.acquireRelease(
+        Effect.promise(async (): Promise<Transport> => {
+          if (native) {
+            const { SidecarTransport } = await import("@rip4/p4-native");
+            return SidecarTransport.open(settings);
+          }
+          const { CliTransport } = await import("@rip4/p4");
+          return new CliTransport(settings);
+        }),
+        (transport) => Effect.promise(() => transport.close()).pipe(Effect.ignoreCause),
+      );
+    }),
+  });
+});
+
+export const layerTransports = Layer.effect(PerforceTransports, makeTransports);
+
+/** @public */
+export const make = Effect.gen(function* () {
+  const transports = yield* PerforceTransports;
+  const environment = yield* HostProcess.Environment;
+
+  const settingsByKey = new Map<string, ConnectionSettings>();
+  const sessions = yield* RcMap.make({
+    lookup: (key: string) => transports.open(settingsByKey.get(key) ?? {}),
+    idleTimeToLive: CONNECTION_IDLE_TTL,
+  });
+
+  const workspace: PerforceConnections["Service"]["workspace"] = Effect.fn(
+    "PerforceConnections.workspace",
+  )(function* (cwd) {
+    const p4Module = yield* loadP4;
+    const failure = (operation: string) => (cause: unknown) =>
+      new PerforceError({ operation, cwd, problem: classify(p4Module, cause), cause });
+    const { settings } = yield* Effect.tryPromise({
+      try: () => p4Module.resolveSettings({ cwd, env: environment }),
+      catch: failure("resolveSettings"),
+    });
+    const { client, cwd: _cwd, ...session } = settings;
+    const key = sessionKey(session);
+    settingsByKey.set(key, session);
+    const transport = yield* RcMap.get(sessions, key);
+    const connection = new p4Module.P4(
+      transport.with({ cwd, ...(client === undefined ? {} : { client }) }),
+    );
+    const run = <A>(operation: string, evaluate: (p4: P4) => Promise<A>) =>
+      Effect.tryPromise({
+        try: (signal) => evaluate(connection.withSignal(signal)),
+        catch: failure(operation),
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: COMMAND_TIMEOUT,
+          orElse: () => new PerforceError({ operation, cwd, problem: "unreachable" }),
+        }),
+      );
+    const info = yield* run("info", (p4) => p4.info());
+    if (info.clientRoot === undefined) {
+      return yield* new PerforceError({ operation: "info", cwd, problem: "no-workspace" });
+    }
+    return {
+      name: info.clientName,
+      root: info.clientRoot,
+      stream: info.clientStream ?? null,
+      server: settings.port ?? null,
+      run,
+    };
+  });
+
+  return PerforceConnections.of({ workspace });
+});
+
+export const layer = Layer.effect(PerforceConnections, make);
