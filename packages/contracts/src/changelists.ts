@@ -95,7 +95,10 @@ export const ChangelistAction = Schema.Union([
     type: Schema.Literal("resolve").annotate({
       description: "Settle open files whose newer revision was synced.",
     }),
-    change: ChangelistId,
+    /** A sync brings conflicts to files of any changelist. */
+    change: Schema.optionalKey(
+      ChangelistId.annotate({ description: "Omit for the open files of every changelist." }),
+    ),
     files,
     how: Schema.Literals(["merge", "yours", "theirs", "markers"]).annotate({
       description:

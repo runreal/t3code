@@ -250,7 +250,9 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (
       const inChange = opened.filter((file) => id === null || file.change === id);
       if (names === undefined) {
         return inChange.length === 0
-          ? yield* refuse(`Changelist ${id} has no open files.`)
+          ? yield* refuse(
+              id === null ? "No files are open." : `Changelist ${id} has no open files.`,
+            )
           : inChange;
       }
       const wanted = new Set(names);
@@ -495,7 +497,8 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (
       }
       case "resolve": {
         const { how } = action;
-        const selected = yield* select(action.change, action.files);
+        const id = action.change ?? null;
+        const selected = yield* select(id, action.files);
         const unresolved = yield* unresolvedFiles(workspace);
         const pending = selected.filter((file) => unresolved.has(file.path));
         // Two versions of a binary file cannot stand in one.
@@ -524,7 +527,7 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (
           execute: Effect.gen(function* () {
             const { warnings } = yield* runCommand(
               "resolve",
-              [RESOLVE_FLAGS[how], ...change(action.change), ...depotFiles(files)],
+              [RESOLVE_FLAGS[how], ...(id === null ? [] : change(id)), ...depotFiles(files)],
               TRANSFER_TIMEOUT,
             );
             const left = yield* unresolvedFiles(workspace);
