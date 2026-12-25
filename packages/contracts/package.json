@@ -20,6 +20,7 @@
     "./browserImport": "./src/browserImport.ts",
     "./browserProfile": "./src/browserProfile.ts",
     "./canonicalDigest": "./src/canonicalDigest.ts",
+    "./changelists": "./src/changelists.ts",
     "./chatAttachment": "./src/chatAttachment.ts",
     "./checkpointDiff": "./src/checkpointDiff.ts",
     "./clientRpcPermissions": "./src/clientRpcPermissions.ts",

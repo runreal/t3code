@@ -47,8 +47,10 @@ export interface PerforceWorkspace {
   readonly run: <A>(
     operation: string,
     evaluate: (p4: P4) => Promise<A>,
+    timeout?: CommandTimeout,
   ) => Effect.Effect<A, PerforceError>;
 }
+export type CommandTimeout = Duration.Input;
 
 /** Opens one session with a server; closed when nothing used it for a while. */
 export class PerforceTransports extends Context.Service<
@@ -172,13 +174,13 @@ export const make = Effect.gen(function* () {
     const connection = new p4Module.P4(
       transport.with({ cwd, ...(client === undefined ? {} : { client }) }),
     );
-    const run = <A>(operation: string, evaluate: (p4: P4) => Promise<A>) =>
+    const run: PerforceWorkspace["run"] = (operation, evaluate, timeout = COMMAND_TIMEOUT) =>
       Effect.tryPromise({
         try: (signal) => evaluate(connection.withSignal(signal)),
         catch: failure(operation),
       }).pipe(
         Effect.timeoutOrElse({
-          duration: COMMAND_TIMEOUT,
+          duration: timeout,
           orElse: () => new PerforceError({ operation, cwd, problem: "unreachable" }),
         }),
       );

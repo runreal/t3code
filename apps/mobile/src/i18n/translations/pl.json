@@ -3576,6 +3576,18 @@
   ],
   "5c1b76d71d997bd9": [["count", "plural", { "few": ["Sprawdzono motywy ", ["count"], " razy"], "many": ["Sprawdzono motywy ", ["count"], " razy"], "one": ["Sprawdzono motywy ", ["count"], " raz"], "other": ["Sprawdzono motywy ", ["count"], " razy"] }]],
   "1b154eba05367b3e": [["count", "plural", { "few": ["Próbowano sprawdzić motywy ", ["count"], " razy"], "many": ["Próbowano sprawdzić motywy ", ["count"], " razy"], "one": ["Próbowano sprawdzić motywy ", ["count"], " raz"], "other": ["Próbowano sprawdzić motywy ", ["count"], " razy"] }]],
+  "c7566fdcd0e8cc39": [["count", "plural", { "one": ["Sprawdzono changelisty Perforce ", ["count"], " raz"], "few": ["Sprawdzono changelisty Perforce ", ["count"], " razy"], "many": ["Sprawdzono changelisty Perforce ", ["count"], " razy"], "other": ["Sprawdzono changelisty Perforce ", ["count"], " razy"] }]],
+  "ed608992f14942e3": [
+    [
+      "count",
+      "plural",
+      { "one": ["Próbowano sprawdzić changelisty Perforce ", ["count"], " raz"], "few": ["Próbowano sprawdzić changelisty Perforce ", ["count"], " razy"], "many": ["Próbowano sprawdzić changelisty Perforce ", ["count"], " razy"], "other": ["Próbowano sprawdzić changelisty Perforce ", ["count"], " razy"] }
+    ]
+  ],
+  "57a021bc5c00d461": [["count", "plural", { "one": ["Zmieniono changelisty Perforce ", ["count"], " raz"], "few": ["Zmieniono changelisty Perforce ", ["count"], " razy"], "many": ["Zmieniono changelisty Perforce ", ["count"], " razy"], "other": ["Zmieniono changelisty Perforce ", ["count"], " razy"] }]],
+  "a068dc5e5c86c82a": [
+    ["count", "plural", { "one": ["Próbowano zmienić changelisty Perforce ", ["count"], " raz"], "few": ["Próbowano zmienić changelisty Perforce ", ["count"], " razy"], "many": ["Próbowano zmienić changelisty Perforce ", ["count"], " razy"], "other": ["Próbowano zmienić changelisty Perforce ", ["count"], " razy"] }]
+  ],
   "bc21d23c12125114": [["count", "plural", { "few": ["Ustawiono motyw ", ["count"], " razy"], "many": ["Ustawiono motyw ", ["count"], " razy"], "one": ["Ustawiono motyw ", ["count"], " raz"], "other": ["Ustawiono motyw ", ["count"], " razy"] }]],
   "7a12d0cdae17179b": [["count", "plural", { "few": ["Próbowano ustawić motyw ", ["count"], " razy"], "many": ["Próbowano ustawić motyw ", ["count"], " razy"], "one": ["Próbowano ustawić motyw ", ["count"], " raz"], "other": ["Próbowano ustawić motyw ", ["count"], " razy"] }]],
   "aef5df95b3f3c660": [["count", "plural", { "one": ["Sprawdzono serwery MCP ", ["count"], " raz"], "few": ["Sprawdzono serwery MCP ", ["count"], " razy"], "many": ["Sprawdzono serwery MCP ", ["count"], " razy"], "other": ["Sprawdzono serwery MCP ", ["count"], " razy"] }]],

@@ -539,6 +539,13 @@ import {
   SourceControlSignInPrompt,
   SourceControlSignInResult,
 } from "./sourceControl.ts";
+import {
+  ChangelistError,
+  ChangelistRunInput,
+  ChangelistRunResult,
+  ChangelistsInput,
+  ChangelistsResult,
+} from "./changelists.ts";
 import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
@@ -609,6 +616,8 @@ export const WS_METHODS = {
   vcsCreateRef: "vcs.createRef",
   vcsSwitchRef: "vcs.switchRef",
   vcsInit: "vcs.init",
+  changelistsList: "changelists.list",
+  changelistsRun: "changelists.run",
 
   gitRunStackedAction: "git.runStackedAction",
   gitResolvePullRequest: "git.resolvePullRequest",
@@ -2180,6 +2189,18 @@ const WsVcsInitRpc = Rpc.make(WS_METHODS.vcsInit, {
   error: Schema.Union([VcsError, EnvironmentAuthorizationError]),
 });
 
+const WsChangelistsListRpc = Rpc.make(WS_METHODS.changelistsList, {
+  payload: ChangelistsInput,
+  success: ChangelistsResult,
+  error: Schema.Union([ChangelistError, EnvironmentAuthorizationError]),
+});
+
+const WsChangelistsRunRpc = Rpc.make(WS_METHODS.changelistsRun, {
+  payload: ChangelistRunInput,
+  success: ChangelistRunResult,
+  error: Schema.Union([ChangelistError, EnvironmentAuthorizationError]),
+});
+
 const WsReviewGetBranchCommitsRpc = Rpc.make(WS_METHODS.reviewGetBranchCommits, {
   payload: ReviewBranchCommitsInput,
   success: ReviewBranchCommitsResult,
@@ -3018,6 +3039,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsVcsCreateRefRpc,
   WsVcsSwitchRefRpc,
   WsVcsInitRpc,
+  WsChangelistsListRpc,
+  WsChangelistsRunRpc,
   WsReviewGetBranchCommitsRpc,
   WsReviewGetDiffPreviewRpc,
   WsReviewGetDiffFileContentsRpc,

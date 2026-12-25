@@ -34,6 +34,7 @@ import {
   ThreadId,
   type MessageId,
 } from "@t3tools/contracts/baseSchemas";
+import { ChangelistError, type ChangelistAction } from "@t3tools/contracts/changelists";
 import {
   PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
   ChatAttachmentId,
@@ -303,6 +304,7 @@ import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
 import { readWorkflowScript } from "./orchestration-v2/workflowScriptQuery.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
+import * as WorkspaceChangelists from "./vcs/WorkspaceChangelists.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import * as VcsProvisioningService from "./vcs/VcsProvisioningService.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
@@ -2274,6 +2276,13 @@ export const refreshGitStatus = (
     .refreshStatus(cwd)
     .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid);
 
+const CHANGELIST_ACTIONS_THAT_REWRITE_FILES: ReadonlySet<ChangelistAction["type"]> = new Set([
+  "revert",
+  "unshelve",
+  "sync",
+  "switchStream",
+]);
+
 const captureBeforeCheckout = (operation: string, cwd: string) =>
   Effect.context<Effect.Services<ReturnType<typeof assertCheckoutIdle>>>().pipe(
     Effect.map((services) => assertCheckoutIdle(operation, cwd).pipe(Effect.provide(services))),
@@ -3538,6 +3547,7 @@ const layerWsRpc = (
         const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
         const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
         const review = yield* ReviewService.ReviewService;
+        const changelists = yield* WorkspaceChangelists.WorkspaceChangelists;
         const vcsProvisioning = yield* VcsProvisioningService.VcsProvisioningService;
         const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
         const previewManager = yield* PreviewManager.PreviewManager;
@@ -5084,6 +5094,29 @@ const layerWsRpc = (
             vcsProvisioning
               .initRepository(input)
               .pipe(Effect.tap(() => refreshStatusForCwd(input.cwd))),
+          [WS_METHODS.changelistsList]: (input) => changelists.list(input),
+          [WS_METHODS.changelistsRun]: (input) =>
+            CHANGELIST_ACTIONS_THAT_REWRITE_FILES.has(input.action.type)
+              ? captureBeforeCheckout("WorkspaceChangelists.run", input.cwd).pipe(
+                  Effect.flatMap((assertIdle) =>
+                    changelists.run(
+                      input,
+                      assertIdle.pipe(
+                        Effect.mapError(
+                          (cause) =>
+                            new ChangelistError({
+                              operation: input.action.type,
+                              cwd: input.cwd,
+                              detail:
+                                "An agent is still working in this workspace. Wait for it to finish, or stop it first.",
+                              cause,
+                            }),
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              : changelists.run(input),
           [WS_METHODS.reviewGetBranchCommits]: (input) => review.getBranchCommits(input),
           [WS_METHODS.reviewGetDiffFileContents]: (input) => review.getDiffFileContents(input),
           [WS_METHODS.previewOpen]: (input) => previewManager.open(input),

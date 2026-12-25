@@ -3,6 +3,13 @@ import type * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
 
 import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
+import type {
+  ChangelistError,
+  ChangelistRunInput,
+  ChangelistRunResult,
+  ChangelistsInput,
+  ChangelistsResult,
+} from "@t3tools/contracts/changelists";
 import type { VcsInitInput, VcsStatusLocalResult } from "@t3tools/contracts/git";
 import type {
   ReviewDiffFileContentsInput,
@@ -164,6 +171,14 @@ export interface VcsWorkspaceOps {
   readonly getReviewDiffFileContents: (
     input: ReviewDiffFileContentsInput,
   ) => Effect.Effect<ReviewDiffFileContentsResult, VcsError>;
+  readonly changelists: {
+    readonly list: (input: ChangelistsInput) => Effect.Effect<ChangelistsResult, ChangelistError>;
+    /** `beforeWrite` runs once nothing but the write is left, and can still refuse it. */
+    readonly run: (
+      input: ChangelistRunInput,
+      beforeWrite: Effect.Effect<void, ChangelistError>,
+    ) => Effect.Effect<ChangelistRunResult, ChangelistError>;
+  };
 }
 
 export class VcsDriver extends Context.Service<

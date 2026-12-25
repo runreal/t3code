@@ -2,7 +2,7 @@
 
 > Experimental, and off by default.
 
-T3 Code can show the files you have open in a Perforce workspace, with their diffs, and what each turn of a thread changed.
+T3 Code can show the files you have open in a Perforce workspace, with their diffs, what each turn of a thread changed, and your pending changelists.
 
 ## Turn it on
 
@@ -32,7 +32,7 @@ In the Diff pane, choose **Latest turn** or an earlier turn to see what changed 
 - files changed or added without `p4 edit` or `p4 add`, unless P4IGNORE covers them
 - files opened and submitted within the turn
 
-T3 Code only reads from Perforce for this. It opens, reverts and submits nothing. The content is kept in T3 Code's own data folder, outside your workspace.
+T3 Code only reads from Perforce for this. The content is kept in T3 Code's own data folder, outside your workspace.
 
 Some changes can be missing from a turn:
 
@@ -42,10 +42,25 @@ Some changes can be missing from a turn:
 
 Threads in one project share its files, so a turn's diff includes what you or another thread changed meanwhile.
 
+## Changelists
+
+**Changelists** in a thread's details lists your pending changelists. From there you can:
+
+- open the files that were changed without `p4 edit`, with **Find changed files**
+- make changelists, edit their descriptions and move files between them
+- shelve, unshelve, revert and submit
+- get the latest revisions, or switch to another stream
+
+Select files to act on only those. Anything that changes the server, or files on disk, first shows what it will do. If a file changes after that, T3 Code asks you to look again.
+
+While an agent works in the workspace, T3 Code does not revert, unshelve, sync or switch streams for you. Stop the agent or wait for it first. Switching streams also needs a workspace without open files.
+
+Agents can do the same. They open files on their own, and can preview the rest. Only a thread with **Full access** can shelve, revert, submit or sync without you.
+
 ## Not available yet
 
 - Rewinding files to an earlier turn. T3 Code only does that in a thread's own worktree, so **Edit from here** rewinds the conversation and keeps your files.
-- Shelving, submitting, syncing and switching streams from T3 Code
+- Resolving conflicts: use P4V or `p4 resolve`
 - Perforce Swarm reviews
 - A separate workspace for each thread: threads in one project share its files
 - The mobile apps, which show a Perforce project as a plain folder

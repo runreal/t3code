@@ -87,7 +87,7 @@ export function describeSynced(file: FileStat, workspace: OpenWorkspace): Worksp
 }
 
 /** `fstat` names local files below the root as the workspace spells it. */
-function localRelativePath(file: string, clientRoot: string) {
+export function localRelativePath(file: string, clientRoot: string) {
   const isWindows = /^[a-z]:/i.test(clientRoot);
   const slashed = (name: string) => (isWindows ? name.replaceAll("\\", "/") : name);
   const root = slashed(clientRoot).replace(/\/$/, "");

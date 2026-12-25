@@ -13,6 +13,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import * as ContentDiffStore from "./contentDiffStore.ts";
+import * as PerforceChangelists from "./PerforceChangelists.ts";
 import * as PerforceCheckpoints from "./PerforceCheckpoints.ts";
 import type * as PerforceConnections from "./PerforceConnections.ts";
 import * as WorkspaceFiles from "./perforceWorkspaceFiles.ts";
@@ -40,6 +41,7 @@ export const makeVcsDriver = Effect.fn("PerforceVcsDriver.make")(function* () {
   const openWorkspace = yield* WorkspaceFiles.makeOpenWorkspace;
   const reader = yield* WorkspaceFiles.makeReader(store);
   const checkpoints = yield* PerforceCheckpoints.make();
+  const changelists = yield* PerforceChangelists.make(openWorkspace);
   const locks = yield* KeyedLock.make<string>();
   const snapshots = new Map<string, Snapshot>();
 
@@ -284,7 +286,7 @@ export const makeVcsDriver = Effect.fn("PerforceVcsDriver.make")(function* () {
   return VcsDriver.VcsDriver.of({
     execute: unsupported("execute"),
     checkpoints,
-    workspace: { localStatus, getReviewDiffPreview, getReviewDiffFileContents },
+    workspace: { localStatus, getReviewDiffPreview, getReviewDiffFileContents, changelists },
     // `.t3code/vcs.json` names Perforce, so no server has to confirm it. The status then reports a
     // missing sign-in or workspace; "no repository" would hide the reason.
     detectRepository: Effect.fn("PerforceVcsDriver.detectRepository")((cwd) =>

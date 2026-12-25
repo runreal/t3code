@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { P4CommandError, type Output, type Transport } from "@rip4/p4";
 import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
+import { type ChangelistAction, ChangelistError } from "@t3tools/contracts/changelists";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -386,5 +387,80 @@ it.live("a turn's diff has what the turn changed, open in Perforce or not", () =
       assert.include(patch, "@@ -1,2 +1,3 @@\n one\n two\n+three\n");
       assert.notInclude(patch, "new.txt");
     }).pipe(Effect.provide(layerDriver(fakeWorkspace(root, state))));
+  }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
+);
+
+it.live("a changelist action runs only as it was previewed", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* makeWorkspace;
+    const commands: string[] = [];
+    const base = fakeServer(root, commands);
+    let newestChange = "7";
+    const transport: Transport = {
+      ...base,
+      async *run(command, args, options) {
+        if (command === "changes" && args.includes("submitted")) {
+          yield stat({
+            change: newestChange,
+            time: "1",
+            user: "dev",
+            client: "other",
+            status: "submitted",
+            changeType: "public",
+            desc: "",
+          });
+        } else if (command === "client") {
+          yield stat({
+            Client: "ws",
+            Owner: "dev",
+            Description: "",
+            Root: root,
+            Options: "noallwrite noclobber",
+            SubmitOptions: "submitunchanged",
+            LineEnd: "local",
+          });
+        } else {
+          if (command === "revert" && args.includes("-n")) yield opened("added.txt", "add", "none");
+          yield* base.run(command, args, options);
+        }
+      },
+      with: () => transport,
+    };
+    yield* Effect.gen(function* () {
+      const { workspace } = yield* PerforceVcsDriver.makeVcsDriver();
+      const { run } = workspace!.changelists;
+      const preview = Effect.fnUntraced(function* (action: ChangelistAction) {
+        const result = yield* run({ cwd: root, action }, Effect.void);
+        assert.strictEqual(result._tag, "Preview");
+        return result as Extract<typeof result, { readonly _tag: "Preview" }>;
+      });
+      const ran = () =>
+        commands.filter((command) => /^(?:revert|sync) (?!-n)/.test(command)).splice(0);
+
+      const revert = yield* preview({ type: "revert", change: "default", files: ["added.txt"] });
+      yield* fileSystem.writeFileString(path.join(root, "added.txt"), "edited since\n");
+      const confirmed = { cwd: root, action: revert.action, confirm: revert.confirm };
+      const stale = yield* Effect.flip(run(confirmed, Effect.void));
+      assert.include(stale.message, "changed since the preview");
+      const again = yield* preview(revert.action);
+      const busy = new ChangelistError({ operation: "revert", cwd: root, detail: "busy" });
+      const refused = yield* Effect.flip(
+        run({ ...confirmed, confirm: again.confirm }, Effect.fail(busy)),
+      );
+      assert.strictEqual(refused.message, "busy");
+      assert.deepEqual(ran(), []);
+
+      // Another user submits between the preview and the sync.
+      const sync = yield* preview({ type: "sync" });
+      newestChange = "8";
+      const done = yield* run(
+        { cwd: root, action: sync.action, confirm: sync.confirm },
+        Effect.void,
+      );
+      assert.strictEqual(done._tag, "Done");
+      assert.deepEqual(ran(), ["sync //ws/...@7"]);
+    }).pipe(Effect.provide(layerDriver(transport)));
   }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
 );

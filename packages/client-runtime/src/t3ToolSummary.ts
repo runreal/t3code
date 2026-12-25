@@ -1597,6 +1597,52 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "perforce-read": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Checked Perforce changelists ${{ count }} time`,
+                other: part`Checked Perforce changelists ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to check Perforce changelists ${{ count }} time`,
+                other: part`Tried to check Perforce changelists ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "perforce-run": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Changed Perforce changelists ${{ count }} time`,
+                other: part`Changed Perforce changelists ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to change Perforce changelists ${{ count }} time`,
+                other: part`Tried to change Perforce changelists ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "widget-set": {
       const count = selected.length;
       label = done
