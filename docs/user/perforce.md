@@ -56,7 +56,7 @@ Select files to act on only those. Anything that changes the server, or files on
 
 While an agent works in the workspace, T3 Code does not revert, resolve, unshelve, sync or switch streams for you. Stop the agent or wait for it first. Switching streams also needs a workspace without open files.
 
-Agents can do the same. They open files on their own, and can preview the rest. Only a thread with **Full access** can shelve, revert, submit or sync without you.
+Agents can do the same. They read changelists and diffs and open files on their own, and can preview the rest. Only a thread with **Full access** can shelve, revert, submit or sync without you.
 
 ### Resolve conflicts
 

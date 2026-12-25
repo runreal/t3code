@@ -31,8 +31,11 @@ const shared = {
 const PerforceReadTool = Tool.make("perforce_read", {
   ...shared,
   description:
-    "List this thread's Perforce workspace, its stream, and its pending changelists with their open files.",
-  parameters: Schema.Struct({ includeStreams: ChangelistsInput.fields.includeStreams }),
+    "List this thread's Perforce workspace, its stream, and its pending changelists with their open files. With `diff`, also show what changed in them. Prefer it to `p4 opened`, `p4 changes` and `p4 diff`: it needs no approval and works without `p4`.",
+  parameters: Schema.Struct({
+    includeStreams: ChangelistsInput.fields.includeStreams,
+    diff: ChangelistsInput.fields.diff,
+  }),
   success: ChangelistsResult,
 })
   .annotate(Tool.Title, "Read Perforce changelists")
@@ -45,7 +48,7 @@ const PerforceReadTool = Tool.make("perforce_read", {
 const PerforceRunTool = Tool.make("perforce_run", {
   ...shared,
   description:
-    "Act on this thread's Perforce workspace. Synced files are read-only: `open` them before you edit. `open`, `create`, `describe` and `move` run at once. Every other action first returns a `Preview`; check it, then call again with its `action` and `confirm`. When files need resolving, `resolve` with `merge` first; for what is left use `markers`, edit out the markers, and keep what both sides meant. Submit, sync, switch streams, or revert or replace work you did not make only when the user asks.",
+    "Act on this thread's Perforce workspace. Prefer it to `p4` in a shell. Synced files are read-only: `open` them before you edit. `open`, `create`, `describe` and `move` run at once. Every other action first returns a `Preview`; check it, then call again with its `action` and `confirm`. When files need resolving, `resolve` with `merge` first; for what is left use `markers`, edit out the markers, and keep what both sides meant. Submit, sync, switch streams, or revert or replace work you did not make only when the user asks.",
   parameters: Schema.Struct({
     action: ChangelistAction,
     confirm: ChangelistRunInput.fields.confirm,

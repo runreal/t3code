@@ -1,4 +1,4 @@
-import { changelistActionNeedsPreview, type ChangelistFile } from "@t3tools/contracts/changelists";
+import { changelistActionNeedsPreview } from "@t3tools/contracts/changelists";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -11,7 +11,7 @@ import { ChangelistsToolkit } from "./tools.ts";
 
 // The counts say how many there are; a model does not need a thousand paths.
 const MAX_FILES = 100;
-const firstFiles = <A extends { readonly files: ReadonlyArray<ChangelistFile> }>(value: A): A => ({
+const firstFiles = <A extends { readonly files: ReadonlyArray<unknown> }>(value: A): A => ({
   ...value,
   files: value.files.slice(0, MAX_FILES),
 });
@@ -36,7 +36,11 @@ export const layer = McpToolAccess.toLayer(ChangelistsToolkit, {
       const { cwd } = yield* callerWorkspace();
       const changelists = yield* WorkspaceChangelists.WorkspaceChangelists;
       const result = yield* changelists.list({ ...input, cwd });
-      return { ...result, changelists: result.changelists.map(firstFiles) };
+      return {
+        ...result,
+        changelists: result.changelists.map(firstFiles),
+        ...(result.diff === undefined ? {} : { diff: firstFiles(result.diff) }),
+      };
     }),
   ),
   perforce_run: McpToolAccess.actsAsCaller((input) =>

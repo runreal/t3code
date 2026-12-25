@@ -41,7 +41,6 @@ export const makeVcsDriver = Effect.fn("PerforceVcsDriver.make")(function* () {
   const openWorkspace = yield* WorkspaceFiles.makeOpenWorkspace;
   const reader = yield* WorkspaceFiles.makeReader(store);
   const checkpoints = yield* PerforceCheckpoints.make();
-  const changelists = yield* PerforceChangelists.make(openWorkspace);
   const locks = yield* KeyedLock.make<string>();
   const snapshots = new Map<string, Snapshot>();
 
@@ -66,6 +65,8 @@ export const makeVcsDriver = Effect.fn("PerforceVcsDriver.make")(function* () {
       uncompared: files.slice(MAX_COMPARED_FILES).map((file) => file.path),
     };
   });
+
+  const changelists = yield* PerforceChangelists.make({ openWorkspace, store, compare });
 
   const takeSnapshot = Effect.fn("PerforceVcsDriver.takeSnapshot")(function* (cwd: string) {
     const workspace = yield* openWorkspace(cwd);

@@ -9,6 +9,7 @@ import {
   type ChangelistRunInput,
   type ChangelistsInput,
 } from "@t3tools/contracts/changelists";
+import type { VcsError } from "@t3tools/contracts/vcs";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -17,7 +18,10 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
 
+import { collapseBinaryFormatPatches } from "./binaryFormatDiff.ts";
+import type * as ContentDiffStore from "./contentDiffStore.ts";
 import type * as PerforceConnections from "./PerforceConnections.ts";
 import { findLooseFiles } from "./perforceLooseFiles.ts";
 import * as WorkspaceFiles from "./perforceWorkspaceFiles.ts";
@@ -25,6 +29,8 @@ import type * as VcsDriver from "./VcsDriver.ts";
 
 const MAX_LISTED_FILES = 1_000;
 const MAX_STREAMS = 500;
+// About 15,000 tokens: an agent asks for more by file.
+const PATCH_MAX_BYTES = 60_000;
 const MAX_FOUND_FILES = 1_000;
 const FIND_TIME_MS = 60_000;
 const FILE_BATCH = 200;
@@ -62,9 +68,21 @@ const RESOLVE_WARNINGS = {
 const countFiles = (count: number, rest: string) =>
   `${count} ${count === 1 ? "file" : "files"}${rest}`;
 
-export const make = Effect.fn("PerforceChangelists.make")(function* (
-  openWorkspace: Effect.Success<typeof WorkspaceFiles.makeOpenWorkspace>,
-) {
+export const make = Effect.fn("PerforceChangelists.make")(function* (options: {
+  readonly openWorkspace: Effect.Success<typeof WorkspaceFiles.makeOpenWorkspace>;
+  readonly store: ContentDiffStore.ContentDiffStore;
+  readonly compare: (
+    workspace: PerforceConnections.PerforceWorkspace,
+    opened: ReadonlyArray<OpenedFile>,
+  ) => Effect.Effect<
+    {
+      readonly trees: ContentDiffStore.ContentTrees;
+      readonly uncompared: ReadonlyArray<string>;
+    },
+    PerforceConnections.PerforceError | PlatformError.PlatformError | VcsError
+  >;
+}) {
+  const { openWorkspace, store, compare } = options;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const digest = yield* Digest.Digest;
@@ -72,8 +90,17 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (
   const p4Module = Effect.promise(() => import("@rip4/p4"));
 
   const toChangelistError = (operation: string, cwd: string) =>
-    Effect.fnUntraced(function* (error: PerforceConnections.PerforceError | ChangelistError) {
+    Effect.fnUntraced(function* (
+      error:
+        | PerforceConnections.PerforceError
+        | ChangelistError
+        | PlatformError.PlatformError
+        | VcsError,
+    ) {
       if (error._tag === "ChangelistError") return yield* error;
+      if (error._tag !== "PerforceError") {
+        return yield* new ChangelistError({ operation, cwd, detail: error.message, cause: error });
+      }
       const { P4CommandError } = yield* p4Module;
       const { cause } = error;
       // A refused command says why, such as the output of a submit trigger.
@@ -129,6 +156,50 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (
   const listed = ({ path: name, action }: OpenFile): ChangelistFile => ({ path: name, action });
   const depotFiles = (files: ReadonlyArray<OpenFile>) => files.map((file) => file.depotFile);
 
+  const diffOf = Effect.fn("PerforceChangelists.diffOf")(function* (
+    workspace: WorkspaceFiles.OpenWorkspace,
+    cwd: string,
+    opened: ReadonlyArray<OpenFile>,
+    { change, files }: NonNullable<ChangelistsInput["diff"]>,
+  ) {
+    const wanted = files === undefined ? undefined : new Set(files);
+    const chosen = opened.filter(
+      (file) =>
+        (change === undefined || file.change === change) &&
+        (wanted === undefined || wanted.has(file.path)),
+    );
+    const missing = files?.find((name) => !chosen.some((file) => file.path === name));
+    if (missing !== undefined) {
+      return yield* new ChangelistError({
+        operation: "diff",
+        cwd,
+        detail: `${missing} is not open${change === undefined ? "" : ` in changelist ${change}`}.`,
+      });
+    }
+    if (chosen.length === 0) return { patch: "", truncated: false, fileCount: 0, files: [] };
+    const { trees, uncompared } = yield* compare(workspace, chosen);
+    const [changed, patch] = yield* Effect.all(
+      [
+        store.changedFiles(trees, false),
+        store.patch(trees, { ignoreWhitespace: false, paths: [], maxOutputBytes: PATCH_MAX_BYTES }),
+      ],
+      { concurrency: 2 },
+    );
+    return {
+      patch: collapseBinaryFormatPatches(patch.stdout),
+      truncated: patch.stdoutTruncated || uncompared.length > 0,
+      fileCount: changed.length + uncompared.length,
+      files: [
+        ...changed.map(({ path: name, additions, deletions }) => ({
+          path: name,
+          additions,
+          deletions,
+        })),
+        ...uncompared.map((name) => ({ path: name, additions: 0, deletions: 0 })),
+      ],
+    };
+  });
+
   const list = Effect.fn("PerforceChangelists.list")(
     function* (input: ChangelistsInput) {
       const workspace = yield* openWorkspace(input.cwd);
@@ -165,9 +236,14 @@ export const make = Effect.fn("PerforceChangelists.make")(function* (
               streams(p4, { path: `${stream.split("/", 3).join("/")}/...`, max: MAX_STREAMS }),
             )
           : undefined;
+      const diff =
+        input.diff === undefined
+          ? undefined
+          : yield* diffOf(workspace, input.cwd, opened, input.diff);
       return {
         workspace: workspace.name,
         stream,
+        ...(diff === undefined ? {} : { diff }),
         ...(offered === undefined ? {} : { streams: offered.map((other) => other.path) }),
         changelists: [
           describe("default", "", false),

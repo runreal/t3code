@@ -37,6 +37,19 @@ export const ChangelistsInput = Schema.Struct({
   cwd: NonBlankString,
   /** Also list the streams the workspace could switch to. */
   includeStreams: Schema.optional(Schema.Boolean),
+  /** Also compare open files with their synced revisions. */
+  diff: Schema.optional(
+    Schema.Struct({
+      change: Schema.optionalKey(
+        ChangelistId.annotate({ description: "Only this changelist's files." }),
+      ),
+      files: Schema.optionalKey(
+        FilePaths.annotate({ description: "Only these open files, workspace-relative." }),
+      ),
+    }).annotate({
+      description: "Unified diff of open files against their synced revisions. {} for all.",
+    }),
+  ),
 });
 export type ChangelistsInput = typeof ChangelistsInput.Type;
 
@@ -44,6 +57,21 @@ export const ChangelistsResult = Schema.Struct({
   workspace: Schema.String,
   stream: Schema.NullOr(Schema.String),
   streams: Schema.optional(Schema.Array(Schema.String)),
+  diff: Schema.optional(
+    Schema.Struct({
+      patch: Schema.String,
+      /** The patch stops early. `files` still has every file, to ask for the rest by name. */
+      truncated: Schema.Boolean,
+      fileCount: NonNegativeInt,
+      files: Schema.Array(
+        Schema.Struct({
+          path: Schema.String,
+          additions: NonNegativeInt,
+          deletions: NonNegativeInt,
+        }),
+      ),
+    }),
+  ),
   changelists: Schema.Array(Changelist),
 });
 export type ChangelistsResult = typeof ChangelistsResult.Type;

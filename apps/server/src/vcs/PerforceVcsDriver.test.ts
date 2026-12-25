@@ -141,6 +141,14 @@ it.live("reports open files, and serves their diffs from one read of the workspa
       assert.deepEqual(contents, { oldContents: "one\ntwo\n", newContents: "one\nTWO\nthree\n" });
       assert.deepEqual(commands, []);
 
+      const { list } = workspace!.changelists;
+      const { diff } = yield* list({ cwd: root, diff: { files: ["edited#1.txt"] } });
+      assert.include(diff?.patch, "-two\n+TWO\n+three\n");
+      assert.deepEqual(diff?.files, [{ path: "edited#1.txt", additions: 2, deletions: 1 }]);
+      const closed = yield* Effect.flip(list({ cwd: root, diff: { files: ["other.txt"] } }));
+      assert.strictEqual(closed.message, "other.txt is not open.");
+      commands.length = 0;
+
       // Submitted revisions never change, so a new read asks for the open files only.
       yield* workspace!.localStatus(root);
       assert.deepEqual(commands, ["info", "opened"]);
